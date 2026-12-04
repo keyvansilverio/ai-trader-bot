@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:http/http.dart' as http;
 
 import '../models/models.dart';
+import 'url_validator.dart';
 
 class ApiException implements Exception {
   ApiException(this.statusCode, this.message);
@@ -21,10 +24,18 @@ class ApiClient {
     String apiToken = '',
     http.Client? httpClient,
     this._timeout = const Duration(seconds: 12),
-  })  : _baseUrl = _normalizeBaseUrl(baseUrl),
+    bool? enforceReleaseHttps,
+  })  : _enforceReleaseHttps = enforceReleaseHttps ?? kReleaseMode,
+        _baseUrl = validateServerBaseUrl(
+          baseUrl,
+          isReleaseMode: enforceReleaseHttps ?? kReleaseMode,
+        ),
         _apiToken = apiToken.trim(),
         _client = httpClient ?? http.Client();
 
+  static final Random _rng = Random.secure();
+
+  final bool _enforceReleaseHttps;
   String _baseUrl;
   String _apiToken;
   final http.Client _client;
@@ -34,28 +45,24 @@ class ApiClient {
   String get apiToken => _apiToken;
 
   void updateConnection({required String baseUrl, required String apiToken}) {
-    _baseUrl = _normalizeBaseUrl(baseUrl);
+    _baseUrl = validateServerBaseUrl(
+      baseUrl,
+      isReleaseMode: _enforceReleaseHttps,
+    );
     _apiToken = apiToken.trim();
   }
 
-  static String _normalizeBaseUrl(String raw) {
-    var trimmed = raw.trim();
-    if (trimmed.isEmpty) {
-      return 'http://127.0.0.1:8000';
-    }
-    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
-      trimmed = 'http://$trimmed';
-    }
-    while (trimmed.endsWith('/')) {
-      trimmed = trimmed.substring(0, trimmed.length - 1);
-    }
-    return trimmed;
+  String _generateRequestId() {
+    final ts = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    final rand = _rng.nextInt(0x7fffffff).toRadixString(36);
+    return 'tab-$ts-$rand';
   }
 
   Map<String, String> _headers({bool authenticated = true}) {
     final headers = <String, String>{
       'Content-Type': 'application/json; charset=utf-8',
       'Accept': 'application/json',
+      'X-Request-ID': _generateRequestId(),
     };
     if (authenticated && _apiToken.isNotEmpty) {
       headers['Authorization'] = 'Bearer $_apiToken';

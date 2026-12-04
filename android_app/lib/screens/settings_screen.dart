@@ -18,6 +18,8 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late TextEditingController _urlCtrl;
   late TextEditingController _tokenCtrl;
+  late String _lastSyncedUrl;
+  late String _lastSyncedToken;
   bool _obscureToken = true;
 
   late BrokerMode _broker;
@@ -34,9 +36,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    _urlCtrl = TextEditingController(text: widget.controller.serverUrl);
-    _tokenCtrl = TextEditingController(text: widget.controller.apiToken);
+    _lastSyncedUrl = widget.controller.serverUrl;
+    _lastSyncedToken = widget.controller.apiToken;
+    _urlCtrl = TextEditingController(text: _lastSyncedUrl);
+    _tokenCtrl = TextEditingController(text: _lastSyncedToken);
     _syncFromConfig(widget.controller.config);
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.controller.serverUrl != _lastSyncedUrl &&
+        _urlCtrl.text == _lastSyncedUrl) {
+      _lastSyncedUrl = widget.controller.serverUrl;
+      _urlCtrl.text = _lastSyncedUrl;
+    }
+    if (widget.controller.apiToken != _lastSyncedToken &&
+        _tokenCtrl.text == _lastSyncedToken) {
+      _lastSyncedToken = widget.controller.apiToken;
+      _tokenCtrl.text = _lastSyncedToken;
+    }
   }
 
   void _syncFromConfig(BotConfig cfg) {
@@ -62,21 +81,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveConnection() async {
-    await widget.controller.saveConnection(
+    final ok = await widget.controller.saveConnection(
       serverUrl: _urlCtrl.text,
       apiToken: _tokenCtrl.text,
     );
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Endereço do servidor atualizado.')),
-    );
+    if (ok) {
+      _lastSyncedUrl = widget.controller.serverUrl;
+      _lastSyncedToken = widget.controller.apiToken;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Endereço e token seguro atualizados.'),
+          backgroundColor: TerminalColors.profit,
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            widget.controller.lastError ?? 'URL do servidor inválida.',
+          ),
+          backgroundColor: TerminalColors.loss,
+        ),
+      );
+    }
   }
 
   Future<void> _testConnection() async {
-    await widget.controller.saveConnection(
+    final ok = await widget.controller.saveConnection(
       serverUrl: _urlCtrl.text,
       apiToken: _tokenCtrl.text,
     );
+    if (!ok) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            widget.controller.lastError ?? 'URL do servidor inválida.',
+          ),
+          backgroundColor: TerminalColors.loss,
+        ),
+      );
+      return;
+    }
+    _lastSyncedUrl = widget.controller.serverUrl;
+    _lastSyncedToken = widget.controller.apiToken;
     final res = await widget.controller.testConnection();
     if (!mounted) return;
     if (res != null) {
@@ -181,6 +230,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onSave: _saveConnection,
               onTest: _testConnection,
             ),
+            const SizedBox(height: 16),
+            const _OciHttpsGuideCard(),
             const SizedBox(height: 16),
             const _TabS8GuideCard(),
           ],
@@ -305,7 +356,8 @@ class _ConnectionCard extends StatelessWidget {
               controller: urlCtrl,
               decoration: const InputDecoration(
                 labelText: 'URL do Servidor (Backend API)',
-                hintText: 'http://192.168.1.50:8000 ou http://127.0.0.1:8000',
+                hintText:
+                    'https://seu-dominio.nip.io ou http://127.0.0.1:8000',
                 prefixIcon: Icon(Icons.dns_outlined),
               ),
             ),
@@ -314,8 +366,9 @@ class _ConnectionCard extends StatelessWidget {
               controller: tokenCtrl,
               obscureText: obscureToken,
               decoration: InputDecoration(
-                labelText: 'API Token (Opcional — APP_API_TOKEN)',
-                hintText: 'Deixe vazio se autenticação local estiver desativada',
+                labelText: 'Bearer API Token (48+ chars — Android Keystore)',
+                hintText:
+                    'Token salvo criptografado no Keystore (APP_API_TOKEN)',
                 prefixIcon: const Icon(Icons.key_outlined),
                 suffixIcon: IconButton(
                   onPressed: onToggleObscure,
@@ -341,6 +394,65 @@ class _ConnectionCard extends StatelessWidget {
                   label: const Text('Testar Conexão'),
                 ),
               ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OciHttpsGuideCard extends StatelessWidget {
+  const _OciHttpsGuideCard();
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: const [
+            TerminalSectionHeader(
+              title: 'Oracle Cloud (OCI HTTPS + Bearer Token)',
+              subtitle:
+                  'Conexão criptografada de produção para o Samsung Tab S8+',
+            ),
+            SizedBox(height: 12),
+            Text(
+              '1. Endpoint HTTPS obrigatório em Release:',
+              style: TextStyle(
+                color: TerminalColors.profit,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            SizedBox(height: 4),
+            Text(
+              '• Informe `https://<dominio-ou-ip>.nip.io` (ou `https://trader.seudominio.com`) com TLS válido na OCI.\n'
+              '• Builds APK Release bloqueiam HTTP remoto automaticamente (OWASP MASVS), permitindo `http://127.0.0.1:8000` apenas para `adb reverse` via cabo USB.',
+              style: TextStyle(
+                color: TerminalColors.textSecondary,
+                fontSize: 12.5,
+                height: 1.45,
+              ),
+            ),
+            SizedBox(height: 12),
+            Text(
+              '2. Bearer Token (48+ caracteres) no Android Keystore:',
+              style: TextStyle(
+                color: TerminalColors.accent,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            SizedBox(height: 4),
+            Text(
+              '• Gere um token forte com 48+ caracteres (`APP_API_TOKEN` no `.env` do servidor OCI).\n'
+              '• Cole no campo acima e toque em "Testar Conexão". O token é armazenado exclusivamente no Android Keystore criptografado (`FlutterSecureStorage`) e enviado via `Authorization: Bearer` + `wss://`.',
+              style: TextStyle(
+                color: TerminalColors.textSecondary,
+                fontSize: 12.5,
+                height: 1.45,
+              ),
             ),
           ],
         ),

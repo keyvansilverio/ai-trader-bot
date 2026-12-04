@@ -1,12 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/models.dart';
+import 'url_validator.dart';
 
 class WsService {
-  WsService();
+  WsService({bool? enforceReleaseHttps})
+      : _enforceReleaseHttps = enforceReleaseHttps ?? kReleaseMode;
+
+  final bool _enforceReleaseHttps;
 
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _subscription;
@@ -27,26 +32,24 @@ class WsService {
   bool get isConnected => _isConnected;
 
   Uri buildWsUri(String baseUrl, String apiToken) {
-    var normalized = baseUrl.trim();
-    if (!normalized.startsWith('http://') &&
-        !normalized.startsWith('https://')) {
-      normalized = 'http://$normalized';
-    }
-    final httpUri = Uri.parse(normalized);
-    final scheme = httpUri.scheme == 'https' ? 'wss' : 'ws';
-    final queryParams = <String, String>{
-      if (apiToken.trim().isNotEmpty) 'token': apiToken.trim(),
-    };
-    return httpUri.replace(
-      scheme: scheme,
-      path: '${httpUri.path.endsWith('/') ? httpUri.path.substring(0, httpUri.path.length - 1) : httpUri.path}/ws/live',
-      queryParameters: queryParams.isEmpty ? null : queryParams,
+    return buildWebSocketUri(
+      baseUrl,
+      apiToken,
+      isReleaseMode: _enforceReleaseHttps,
     );
   }
 
   void connect({required String baseUrl, String apiToken = ''}) {
-    _baseUrl = baseUrl;
-    _apiToken = apiToken;
+    try {
+      _baseUrl = validateServerBaseUrl(
+        baseUrl,
+        isReleaseMode: _enforceReleaseHttps,
+      );
+    } catch (_) {
+      disconnect();
+      return;
+    }
+    _apiToken = apiToken.trim();
     _shouldReconnect = true;
     _openSocket();
   }

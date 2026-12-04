@@ -6,6 +6,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/models.dart';
 import '../services/api_client.dart';
 import '../services/demo_simulator.dart';
+import '../services/error_sanitizer.dart';
+import '../services/secure_storage.dart';
+import '../services/url_validator.dart';
 import '../services/ws_service.dart';
 
 enum ConnectionStatus {
@@ -22,11 +25,23 @@ class TraderController extends ChangeNotifier {
     ApiClient? apiClient,
     WsService? wsService,
     DemoSimulator? demoSimulator,
+    SecureStore? secureStore,
     bool initialDemoMode = false,
     this._enablePersistence = true,
     this._enableTimers = true,
-  })  : _apiClient = apiClient ?? ApiClient(baseUrl: defaultServerUrl),
-        _wsService = wsService ?? WsService(),
+    bool? enforceReleaseHttps,
+  })  : _enforceReleaseHttps = enforceReleaseHttps ?? kReleaseMode,
+        _secureStore = secureStore ??
+            (_enablePersistence ? FlutterSecureStore() : InMemorySecureStore()),
+        _apiClient = apiClient ??
+            ApiClient(
+              baseUrl: defaultServerUrl,
+              enforceReleaseHttps: enforceReleaseHttps ?? kReleaseMode,
+            ),
+        _wsService = wsService ??
+            WsService(
+              enforceReleaseHttps: enforceReleaseHttps ?? kReleaseMode,
+            ),
         _demo = demoSimulator ?? DemoSimulator(),
         _demoMode = initialDemoMode {
     _wsSub = _wsService.events.listen(_onWsEvent);
@@ -41,14 +56,16 @@ class TraderController extends ChangeNotifier {
     });
   }
 
-  static const String defaultServerUrl = 'http://127.0.0.1:8000';
+  static const String defaultServerUrl = defaultApiBaseUrl;
   static const String _prefServerUrl = 'server_url';
   static const String _prefApiToken = 'api_token';
   static const String _prefDemoMode = 'demo_mode';
 
+  final bool _enforceReleaseHttps;
   final ApiClient _apiClient;
   final WsService _wsService;
   final DemoSimulator _demo;
+  final SecureStore _secureStore;
   final bool _enablePersistence;
   final bool _enableTimers;
 
@@ -96,15 +113,36 @@ class TraderController extends ChangeNotifier {
   List<BotEvent> get eventLog => List.unmodifiable(_eventLog);
 
   Future<void> initialize() async {
+    bool? explicitDemoPref;
     if (_enablePersistence) {
       try {
         final prefs = await SharedPreferences.getInstance();
-        _serverUrl = prefs.getString(_prefServerUrl) ?? defaultServerUrl;
-        _apiToken = prefs.getString(_prefApiToken) ?? '';
-        _demoMode = prefs.getBool(_prefDemoMode) ?? _demoMode;
+        final storedUrl = prefs.getString(_prefServerUrl);
+        if (storedUrl != null && storedUrl.trim().isNotEmpty) {
+          try {
+            _serverUrl = validateServerBaseUrl(
+              storedUrl,
+              isReleaseMode: _enforceReleaseHttps,
+            );
+          } catch (e) {
+            _serverUrl = defaultServerUrl;
+            _lastError = formatSafeApiError(e);
+          }
+        }
+        explicitDemoPref = prefs.getBool(_prefDemoMode);
+        if (explicitDemoPref != null) {
+          _demoMode = explicitDemoPref;
+        }
+        _apiToken = (await _secureStore.migrateLegacyToken(
+              prefs: prefs,
+              legacyKey: _prefApiToken,
+            )) ??
+            '';
       } catch (_) {
-        // Fallback cleanly if SharedPreferences is unavailable.
+        // Fallback cleanly if SharedPreferences/SecureStore is unavailable.
       }
+    } else {
+      _apiToken = (await _secureStore.readToken()) ?? '';
     }
 
     _apiClient.updateConnection(baseUrl: _serverUrl, apiToken: _apiToken);
@@ -115,6 +153,18 @@ class TraderController extends ChangeNotifier {
     } else {
       _wsService.connect(baseUrl: _serverUrl, apiToken: _apiToken);
       await refreshAll();
+      if (_enforceReleaseHttps &&
+          explicitDemoPref == null &&
+          isLoopbackBaseUrl(_serverUrl) &&
+          _connectionStatus == ConnectionStatus.offline) {
+        _wsService.disconnect();
+        _demoMode = true;
+        _connectionStatus = ConnectionStatus.demo;
+        _lastError = null;
+        _lastNotice =
+            'Modo Demo Offline ativado (nenhum servidor local detectado).';
+        await refreshAll();
+      }
     }
 
     _startPolling();
@@ -146,26 +196,49 @@ class TraderController extends ChangeNotifier {
     } else {
       _connectionStatus = ConnectionStatus.offline;
       _wsService.connect(baseUrl: _serverUrl, apiToken: _apiToken);
-      _lastNotice = 'Conectando ao servidor $_serverUrl';
+      _lastNotice = 'Conectando ao servidor configurado...';
     }
     notifyListeners();
     await refreshAll();
   }
 
-  Future<void> saveConnection({
+  Future<bool> saveConnection({
     required String serverUrl,
     required String apiToken,
   }) async {
-    _serverUrl = serverUrl.trim().isEmpty ? defaultServerUrl : serverUrl.trim();
+    final rawUrl =
+        serverUrl.trim().isEmpty ? defaultServerUrl : serverUrl.trim();
+    late final String validatedUrl;
+    try {
+      validatedUrl = validateServerBaseUrl(
+        rawUrl,
+        isReleaseMode: _enforceReleaseHttps,
+      );
+    } catch (e) {
+      _lastError = formatSafeApiError(e);
+      notifyListeners();
+      return false;
+    }
+
+    _serverUrl = validatedUrl;
     _apiToken = apiToken.trim();
+    _lastError = null;
     _apiClient.updateConnection(baseUrl: _serverUrl, apiToken: _apiToken);
 
     if (_enablePersistence) {
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(_prefServerUrl, _serverUrl);
-        await prefs.setString(_prefApiToken, _apiToken);
+        if (prefs.containsKey(_prefApiToken)) {
+          await prefs.remove(_prefApiToken);
+        }
       } catch (_) {}
+    }
+
+    if (_apiToken.isEmpty) {
+      await _secureStore.deleteToken();
+    } else {
+      await _secureStore.writeToken(_apiToken);
     }
 
     if (!_demoMode) {
@@ -174,6 +247,7 @@ class TraderController extends ChangeNotifier {
     } else {
       notifyListeners();
     }
+    return true;
   }
 
   Future<HealthResponse?> testConnection() async {
@@ -191,7 +265,7 @@ class TraderController extends ChangeNotifier {
       if (!_demoMode) {
         _connectionStatus = ConnectionStatus.offline;
       }
-      _lastError = 'Falha ao conectar em $_serverUrl: $e';
+      _lastError = formatSafeApiError(e);
       notifyListeners();
       return null;
     }
@@ -232,7 +306,7 @@ class TraderController extends ChangeNotifier {
       _lastError = null;
     } catch (e) {
       _connectionStatus = ConnectionStatus.offline;
-      _lastError = e.toString();
+      _lastError = formatSafeApiError(e);
     } finally {
       _isLoading = false;
       notifyListeners();
@@ -386,7 +460,7 @@ class TraderController extends ChangeNotifier {
     try {
       await action();
     } catch (e) {
-      _lastError = e.toString();
+      _lastError = formatSafeApiError(e);
     } finally {
       _isBusyAction = false;
       notifyListeners();

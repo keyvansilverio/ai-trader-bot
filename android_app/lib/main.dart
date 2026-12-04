@@ -5,6 +5,7 @@ import 'screens/analytics_screen.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/market_trade_screen.dart';
 import 'screens/settings_screen.dart';
+import 'services/secure_storage.dart';
 import 'state/trader_controller.dart';
 import 'theme/terminal_theme.dart';
 import 'widgets/tablet_shell.dart';
@@ -18,9 +19,11 @@ class AiTraderApp extends StatefulWidget {
   const AiTraderApp({
     super.key,
     this.controller,
+    this.secureStore,
   });
 
   final TraderController? controller;
+  final SecureStore? secureStore;
 
   @override
   State<AiTraderApp> createState() => _AiTraderAppState();
@@ -35,7 +38,8 @@ class _AiTraderAppState extends State<AiTraderApp> {
   void initState() {
     super.initState();
     _ownsController = widget.controller == null;
-    _controller = widget.controller ?? TraderController();
+    _controller = widget.controller ??
+        TraderController(secureStore: widget.secureStore);
     if (_ownsController) {
       _controller.initialize();
     }
