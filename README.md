@@ -37,6 +37,90 @@ Antes de qualquer ordem chegar à corretora, o `RiskGuardian` (`backend/app/risk
 - **Ações EUA (`us_stock`)**: tickers como `AAPL`, `NVDA`, `MSFT`, `SPY` via `yfinance` com fallback opcional para Alpha Vantage (`ALPHA_VANTAGE_API_KEY`).
 - **Backtest Lab (`POST /api/backtest`)**: simula exatamente a mesma cadeia `Indicadores -> SignalAggregator -> RiskGuardian -> Taxas/Slippage -> SL/TP` sobre dados históricos, retornando retorno total, Sharpe, win rate, profit factor, max drawdown e curva de patrimônio.
 
+### 4. Diagrama de Infraestrutura (OCI Always Free + TLS + Backups + CI)
+
+```mermaid
+flowchart LR
+    Tablet["Samsung Tab S8+ / Emulador ARM64"] -->|"HTTPS / WSS (443)"| SecurityList["OCI us-ashburn-1: VCN 10.0.0.0/16 (Security List 80/443 + SSH /32)"]
+    SecurityList --> Caddy
+
+    subgraph OCI_VM["VM.Standard.E2.1.Micro (Always Free)"]
+        Caddy["Caddy (TLS Let's Encrypt + Security Headers)"] -->|"Proxy interno (porta 8000 não exposta)"| FastAPI["FastAPI api:8000"]
+        FastAPI --> SQLite["SQLite WAL (/data/ai-trader)"]
+        BackupScript["backup-db.sh (AES-256)"] -.->|"Snapshot criptografado"| SQLite
+    end
+
+    FastAPI -->|"Cotações e ordens"| ExternalAPIs["APIs Externas (Binance/Hyperliquid, yfinance/Alpha Vantage, Binance Testnet/Alpaca opcional, LLM opcional)"]
+    BackupScript -->|"Upload privado"| ObjectStorage["OCI Object Storage (ai-trader-backups, AES-256)"]
+
+    subgraph CI["GitHub Actions CI (Pipeline Separado)"]
+        Checks["Checkov + Trivy + pytest + ruff/bandit/pip-audit + flutter analyze/test"]
+    end
+```
+
+### 5. Diagrama da Aplicação (Flutter Tablet + Backend FastAPI)
+
+```mermaid
+flowchart TD
+    subgraph Mobile["Flutter App (Tab S8+ Dark Terminal)"]
+        Screens["Telas (Dashboard / Mercado / Análises / Config)"] --> Controller["TraderController"]
+        Controller --> ApiClient["ApiClient (REST)"]
+        Controller --> WsService["WsService (/ws/live)"]
+        Controller --> DemoSim["DemoSimulator (Modo Offline)"]
+        Controller --> SecureStore["SecureStore (Android Keystore)"]
+        ApiClient --> UrlValidator["url_validator (HTTPS em release)"]
+        WsService --> UrlValidator
+    end
+
+    ApiClient -->|"REST HTTPS"| Middlewares["Middlewares de Segurança (CorrelationId, SecurityHeaders, TrustedHost, CORS, RateLimit, BodySizeLimit)"]
+    WsService -->|"WSS /ws/live"| Middlewares
+
+    subgraph Backend["Backend FastAPI (Python 3.12)"]
+        Middlewares --> Routes["Routes (REST + WS + Bearer Auth)"]
+        Routes --> Engine["TradingEngine"]
+        Routes --> Backtester["BacktestRunner"]
+        Engine --> PriceFetcher["PriceFetcher (Cotações e Candles)"]
+        Engine --> Agents["Agentes (Trend, MeanReversion, Breakout, LLM opcional)"]
+        Agents --> Aggregator["SignalAggregator (Consenso)"]
+        Aggregator --> Guardian["RiskGuardian (Veto e ATR)"]
+        Guardian --> Broker["BrokerAdapter (Paper / Binance / Alpaca)"]
+        Broker --> DB["Database (SQLite WAL)"]
+        Engine --> DB
+        Backtester --> PriceFetcher
+        Backtester --> Aggregator
+        Backtester --> Guardian
+    end
+```
+
+### 6. Fluxo de um Ciclo de Decisão (`TradingEngine`)
+
+```mermaid
+sequenceDiagram
+    participant Engine as TradingEngine
+    participant Market as PriceFetcher
+    participant Agents as Agentes (Trend/MeanRev/Breakout/LLM)
+    participant Consensus as SignalAggregator
+    participant Risk as RiskGuardian
+    participant Broker as BrokerAdapter
+    participant WS as Clientes WS (/ws/live)
+
+    Engine->>Market: Buscar cotações e candles OHLCV (Quotes)
+    Market-->>Engine: Quotes e histórico OHLCV atualizados
+    Engine->>Agents: Avaliar features técnicos por ativo
+    Agents-->>Consensus: Votos individuais (BUY / SELL / HOLD + confiança)
+    Consensus-->>Engine: ConsensusSignal agregado
+    Engine->>Risk: Validar limites, exposição, cooldown e ATR
+    alt Sinal vetado pelo RiskGuardian
+        Risk-->>Engine: Veto obrigatório (motivo registrado)
+        Engine-->>WS: Evento BotEvent (sinal vetado / hold)
+    else Ordem aprovada pelo RiskGuardian
+        Risk-->>Engine: Ordem dimensionada (qtd, SL, TP)
+        Engine->>Broker: Executar ordem (Paper / Testnet / Live opt-in)
+        Broker-->>Engine: TradeRecord / posição atualizada
+        Engine-->>WS: Evento BotEvent em tempo real
+    end
+```
+
 ---
 
 ## Estrutura do Repositório
@@ -65,8 +149,10 @@ ai-trader-bot/
 │   ├── docker/              # api.Dockerfile (multi-arch non-root) e Caddyfile (TLS + headers)
 │   └── oci/                 # Terraform Always Free + scripts (bootstrap, backup-db, smoke-test)
 ├── scripts/
-│   └── security-audit.sh    # Auditoria consolidada (ruff, bandit, pip-audit, pytest, flutter, checkov, trivy)
+│   ├── security-audit.sh    # Auditoria consolidada (ruff, bandit, pip-audit, pytest, flutter, checkov, trivy)
+│   └── tab-s8-emulator.sh   # Criação/execução do emulador ARM64 do Galaxy Tab S8+ (2800x1752)
 ├── docs/
+│   ├── images/              # Capturas de tela verificadas do emulador Tab S8+
 │   ├── api_contract.md      # Contrato REST + WebSocket congelado
 │   ├── oci-always-free-deploy.md  # Guia de deploy Oracle Cloud Always Free + Caddy HTTPS
 │   └── security-report.md   # Modelo STRIDE, matrizes OWASP API/MASVS e resultados de auditoria
@@ -191,6 +277,34 @@ O arquivo gerado fica em:
 
 #### Modo Demo Offline (sem servidor)
 - Para testar toda a interface, gráficos, execução de ciclos simulados, ordens manuais, backtest e Kill Switch diretamente no tablet sem precisar ligar o backend, ative a chave **Modo Demo Offline** em **Configurações** (ou pelo banner no topo).
+
+---
+
+## Teste Local: Emular o Samsung Tab S8+ (macOS / Apple Silicon)
+
+Para testar o layout tablet (`2800x1752`, `340 dpi`, paisagem com `NavigationRail` estendido) sem o aparelho físico, utilize o script [`scripts/tab-s8-emulator.sh`](scripts/tab-s8-emulator.sh) com imagem **ARM64** nativa no Apple Silicon:
+
+```bash
+# Android Emulator ARM64 (perfil Tab S8+ 2800x1752) conectado à API OCI
+./scripts/tab-s8-emulator.sh create
+flutter emulators --launch AITrader_Tab_S8_Plus
+cd android_app
+flutter run -d emulator-5554 --dart-define=API_BASE_URL=https://ai-trader-129-80-126-10.sslip.io
+```
+
+- **Atalho em um único comando** (cria o AVD se necessário, aguarda o boot e inicia o app apontando para a OCI):
+  ```bash
+  ./scripts/tab-s8-emulator.sh all
+  ```
+- **Variante com backend local (`http://127.0.0.1:8000` via `adb reverse`)**:
+  ```bash
+  ./scripts/tab-s8-emulator.sh local
+  ```
+  *(Executa `adb -s <serial> reverse tcp:8000 tcp:8000` e inicia o Flutter apontando para `http://127.0.0.1:8000`.)*
+- **Autenticação na OCI:** o valor de `APP_API_TOKEN` fica salvo localmente no arquivo gitignored `.oci-connection.local` — copie-o e cole no campo **Token da API** dentro da aba **Configurações** do app (armazenado no Android Keystore).
+- **Serial do emulador:** o identificador `emulator-5554` pode variar caso haja outros emuladores/dispositivos conectados; confirme o serial ativo com `flutter devices` (ou `adb devices`).
+
+![Emulador Tab S8+ conectado à API OCI](docs/images/tab-s8-emulator.png)
 
 ---
 
