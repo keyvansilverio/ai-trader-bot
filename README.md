@@ -56,13 +56,20 @@ ai-trader-bot/
 │   │   ├── strategy/        # Indicadores em NumPy puro (EMA, RSI, MACD, BB, ATR, ADX)
 │   │   ├── main.py          # Entrypoint FastAPI + lifespan + CORS
 │   │   └── models.py        # Schemas Pydantic v2 congelados
-│   ├── tests/               # Suíte pytest (core, strategy/risk, backtester, API)
-│   ├── Dockerfile
-│   ├── docker-compose.yml
+│   ├── tests/               # Suíte pytest (core, strategy/risk, backtester, API e OWASP security)
+│   ├── pyproject.toml       # Configuração Ruff e metadados
 │   └── requirements.txt
 ├── android_app/             # App Flutter (Dark Financial Terminal PT-BR para Tab S8+)
+├── infra/
+│   ├── compose/             # docker-compose.yml (local) e docker-compose.oci.yml (Caddy + API)
+│   ├── docker/              # api.Dockerfile (multi-arch non-root) e Caddyfile (TLS + headers)
+│   └── oci/                 # Terraform Always Free + scripts (bootstrap, backup-db, smoke-test)
+├── scripts/
+│   └── security-audit.sh    # Auditoria consolidada (ruff, bandit, pip-audit, pytest, flutter, checkov, trivy)
 ├── docs/
-│   └── api_contract.md      # Contrato REST + WebSocket congelado
+│   ├── api_contract.md      # Contrato REST + WebSocket congelado
+│   ├── oci-always-free-deploy.md  # Guia de deploy Oracle Cloud Always Free + Caddy HTTPS
+│   └── security-report.md   # Modelo STRIDE, matrizes OWASP API/MASVS e resultados de auditoria
 ├── .env.example
 └── README.md
 ```
@@ -98,23 +105,25 @@ Para rodar os testes automatizados do backend:
 backend/.venv/bin/pytest backend/tests -v
 ```
 
-### Opção B: Docker Compose
+### Opção B: Docker Compose (Local e Oracle Cloud OCI)
 
+**Ambiente local (`127.0.0.1:8000`):**
 ```bash
 cd ai-trader-bot
 cp .env.example .env   # Opcional: personalize tokens e chaves no .env da raiz
 
-cd backend
-docker compose up -d --build
+docker compose --env-file .env -f infra/compose/docker-compose.yml up -d --build
 ```
 
-- A API ficará disponível em `http://localhost:8000` (e via IP LAN na porta `8000`).
-- O banco SQLite será persistido em `backend/data/trader.db`.
+- A API ficará disponível em `http://127.0.0.1:8000` (healthchecks em `/health/live` e `/health/ready`).
 - Para acompanhar logs ou parar:
 ```bash
-docker compose logs -f
-docker compose down
+docker compose -f infra/compose/docker-compose.yml logs -f
+docker compose -f infra/compose/docker-compose.yml down
 ```
+
+**Produção na Oracle Cloud (OCI Always Free + Caddy HTTPS automático):**
+- Consulte o guia completo em [docs/oci-always-free-deploy.md](docs/oci-always-free-deploy.md) e a stack Terraform/Compose em [`infra/oci/terraform/`](infra/oci/terraform/main.tf) e [`infra/compose/docker-compose.oci.yml`](infra/compose/docker-compose.oci.yml).
 
 ---
 
@@ -124,13 +133,21 @@ O aplicativo Flutter (`com.keyvansilverio.ai_trader_app`) foi desenhado em portu
 
 ### 1. Gerar (se necessário) e Instalar o APK (`app-release.apk`)
 
-Se quiser gerar o APK novamente:
+Para gerar o APK padrão (com fallback seguro ou URL via `adb reverse` em `http://127.0.0.1:8000`):
 ```bash
 cd android_app
 flutter analyze
 flutter test
 flutter build apk --release
 ```
+
+Para gerar o **APK Release apontando diretamente para sua VM na Oracle Cloud (HTTPS obrigatório)**:
+```bash
+cd android_app
+flutter build apk --release --dart-define=API_BASE_URL=https://seu-dominio-ou-ip.nip.io
+```
+> **Segurança Mobile (OWASP MASVS):** Builds `release` bloqueiam URLs `http://` para servidores remotos (permitindo HTTP apenas em `127.0.0.1`/`localhost` para `adb reverse`). O `APP_API_TOKEN` é armazenado criptografado no **Android Keystore** via `FlutterSecureStorage`, com `android:allowBackup="false"`.
+
 O arquivo gerado fica em:
 `android_app/build/app/outputs/flutter-apk/app-release.apk`
 
@@ -179,14 +196,26 @@ O arquivo gerado fica em:
 
 ## Segurança e Como Ativar Corretoras (Testnet / Paper / Live Opt-In)
 
-### Proteção da API na Rede Local (`APP_API_TOKEN`)
-Por padrão no `.env.example`, `APP_API_TOKEN=` fica vazio para facilitar testes na LAN doméstica. Antes de expor o backend em redes compartilhadas:
-1. Defina um token forte no `.env`:
+### Auditoria Contínua de Segurança, Relatório e Deploy OCI
+
+- **Script consolidado de auditoria:** [`scripts/security-audit.sh`](scripts/security-audit.sh) — executa Ruff, Bandit (`-ll`), `pip-audit`, Pytest (segurança + completo), `flutter analyze`, `flutter test`, checks estáticos OWASP MASVS, higiene Git, Checkov (Terraform + Dockerfile + GitHub Actions) e Trivy (`config` + `fs`):
+  ```bash
+  ./scripts/security-audit.sh --strict
+  ```
+- **Relatório Executivo de Segurança:** [docs/security-report.md](docs/security-report.md) (modelo de ameaças STRIDE, matrizes OWASP API Top 10 e OWASP MASVS, scorecard consolidado e checklist pré-produção).
+- **Guia de Deploy OCI Always Free:** [docs/oci-always-free-deploy.md](docs/oci-always-free-deploy.md) (Terraform `ampere_single`/`micro_single`, Caddy Let's Encrypt HTTPS, backups AES-256-CBC e conexão com o Tab S8+).
+
+### Proteção da API (`APP_API_TOKEN` e `APP_ENV=production`)
+Por padrão no `.env.example`, `APP_API_TOKEN=` fica vazio em `APP_ENV=development` para facilitar testes locais. Antes de publicar na OCI ou em redes compartilhadas:
+1. Defina `APP_ENV=production`, `TRUSTED_HOSTS`, `CORS_ALLOWED_ORIGINS` explícitos (sem `*`) e um token forte (`>= 32` caracteres; recomendado `>= 48` caracteres via `openssl rand -hex 32`) no `.env`:
    ```env
-   APP_API_TOKEN=seu-token-secreto-aqui
+   APP_ENV=production
+   APP_API_TOKEN=seu-token-secreto-forte-aqui
+   TRUSTED_HOSTS=seu-dominio-ou-ip.nip.io
+   CORS_ALLOWED_ORIGINS=https://seu-dominio-ou-ip.nip.io
    ```
-2. Todas as rotas `/api/*` (exceto `GET /api/health`) exigirão `Authorization: Bearer <APP_API_TOKEN>`, e o WebSocket `/ws/live` exigirá `?token=<APP_API_TOKEN>` (ou header Bearer).
-3. Informe o mesmo token na tela **Configurações** do app Android.
+2. Em modo `production`, `/docs`, `/redoc` e `/openapi.json` são desativados automaticamente, todas as rotas `/api/*` (exceto `/api/health`, `/health/live` e `/health/ready`) exigem `Authorization: Bearer <APP_API_TOKEN>`, e o WebSocket `/ws/live` exige `?token=<APP_API_TOKEN>` (ou header Bearer).
+3. Informe o mesmo token na tela **Configurações** do app Android (o app salva no Android Keystore).
 
 ### Como Ativar Binance Testnet (`binance_testnet`)
 1. Crie chaves de API na [Binance Spot Testnet](https://testnet.binance.vision/).
