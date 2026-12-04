@@ -42,7 +42,7 @@ All `4xx` / `5xx` errors use FastAPI's standard JSON shape:
 | `MarketType` | `"crypto"`, `"us_stock"` |
 | `OrderSide` | `"buy"`, `"sell"` |
 | `SignalAction` | `"buy"`, `"sell"`, `"hold"` |
-| `BrokerMode` | `"paper"`, `"binance_testnet"`, `"binance_live"`, `"alpaca_paper"`, `"alpaca_live"` |
+| `BrokerMode` | `"paper"`, `"binance_testnet"`, `"binance_live"`, `"bybit_testnet"`, `"bybit_live"`, `"okx_demo"`, `"okx_live"`, `"kraken_live"`, `"alpaca_paper"`, `"alpaca_live"` |
 
 ---
 
@@ -583,9 +583,89 @@ Returns the active `BotConfig`.
 
 Validates, persists, and applies a new `BotConfig`.
 
-- **Safety Rule**: Switching `broker` to `binance_live` or `alpaca_live` requires `live_trading_enabled == true` in **both** the request payload and server environment (`LIVE_TRADING_ENABLED=true`), otherwise returns `403 Forbidden`.
+- **Safety Rule**: Switching `broker` to any live mode (`binance_live`, `bybit_live`, `okx_live`, `kraken_live`, `alpaca_live`) requires `live_trading_enabled == true` in **both** the request payload and server environment (`LIVE_TRADING_ENABLED=true`), otherwise returns `403 Forbidden`.
 - **Request Body**: `BotConfig`
 - **Response `200 OK`**: updated `BotConfig`
+
+---
+
+### 3.19 `GET /api/brokers`
+
+Lists all supported exchange broker providers (`binance`, `bybit`, `okx`, `kraken`, `alpaca`), their modes, supported markets, and masked credential status (never returning `api_secret` or `passphrase`).
+
+- **Response `200 OK`** (`list[BrokerInfo]`):
+```json
+[
+  {
+    "provider": "binance",
+    "display_name": "Binance Spot",
+    "modes": ["binance_testnet", "binance_live"],
+    "supported_markets": ["crypto"],
+    "configured_testnet": true,
+    "configured_live": false,
+    "masked_api_key_testnet": "ab12****xy89",
+    "masked_api_key_live": null,
+    "base_url_testnet": null,
+    "base_url_live": null,
+    "requires_passphrase": false,
+    "notes": "Suporta Spot Testnet e Live..."
+  }
+]
+```
+
+---
+
+### 3.20 `PUT /api/brokers/{provider}/credentials`
+
+Encrypts `api_key`, `api_secret`, and optional `passphrase` using AES-256-GCM (PBKDF2-HMAC-SHA256, 200,000 iterations) into SQLite and reloads the active `TradingEngine` broker if applicable.
+
+- **Path Parameter**: `provider` (`binance` | `bybit` | `okx` | `kraken` | `alpaca`)
+- **Request Body** (`BrokerCredentialsInput`):
+```json
+{
+  "api_key": "your-api-key",
+  "api_secret": "your-api-secret",
+  "passphrase": null,
+  "is_testnet": true,
+  "base_url": null
+}
+```
+- **Response `200 OK`**: updated `BrokerInfo` (masked key only; never returns secrets)
+
+---
+
+### 3.21 `DELETE /api/brokers/{provider}/credentials`
+
+Removes stored encrypted credentials for a provider/environment and reloads the active broker.
+
+- **Query Parameter**: `is_testnet` (`bool`, default `true`)
+- **Response `200 OK`**: updated `BrokerInfo`
+
+---
+
+### 3.22 `POST /api/brokers/{provider}/test`
+
+Tests public endpoint reachability, authentication, balance summary, and HTTP 451 / 403 geo-restrictions for a specific `BrokerMode`.
+
+- **Request Body** (`BrokerTestRequest`):
+```json
+{
+  "mode": "okx_demo"
+}
+```
+- **Response `200 OK`** (`BrokerTestResponse`):
+```json
+{
+  "provider": "okx",
+  "mode": "okx_demo",
+  "reachable": true,
+  "authenticated": false,
+  "latency_ms": 142.5,
+  "balance_summary": {},
+  "geo_restricted": false,
+  "message": "OKX acessível, mas credenciais (Key/Secret/Passphrase) não configuradas."
+}
+```
 
 ---
 

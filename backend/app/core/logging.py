@@ -13,7 +13,8 @@ _correlation_id_ctx: ContextVar[str | None] = ContextVar("correlation_id", defau
 
 _BEARER_PATTERN = re.compile(r"(?i)(bearer\s+)([A-Za-z0-9._\-+/=]{4,})")
 _KV_SECRET_PATTERN = re.compile(
-    r"(?i)\b(token|api_key|apikey|api_secret|secret|password|authorization|app_api_token)"
+    r"(?i)\b(token|api_key|apikey|api_secret|secret|password|passphrase|"
+    r"credentials_encryption_key|backup_encryption_key|authorization|app_api_token)"
     r"(\s*[=:]\s*)(?!Bearer\b)([^\s,;\"'&]+)"
 )
 _QUERY_TOKEN_PATTERN = re.compile(r"(?i)([?&](?:token|api_key|secret)=)([^&\s]+)")

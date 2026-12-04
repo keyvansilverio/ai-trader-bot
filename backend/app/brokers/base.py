@@ -5,16 +5,32 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, Optional
 
-from app.models import BrokerMode, MarketType, OrderSide, Position, TradeRecord
+from app.models import (
+    BrokerMode,
+    BrokerTestResponse,
+    MarketType,
+    OrderSide,
+    Position,
+    TradeRecord,
+)
 
 
 class BrokerAdapter(ABC):
-    """Unified async interface implemented by Paper, Binance, and Alpaca brokers."""
+    """Unified async interface implemented by Paper, Binance, Bybit, OKX, Kraken, and Alpaca brokers."""
 
     @property
     @abstractmethod
     def mode(self) -> BrokerMode:
         """Return the BrokerMode implemented by this adapter."""
+
+    @property
+    @abstractmethod
+    def supported_markets(self) -> frozenset[MarketType]:
+        """Return the set of MarketTypes supported by this adapter."""
+
+    @abstractmethod
+    async def test_connection(self) -> BrokerTestResponse:
+        """Test public reachability, authentication, and geo-restrictions."""
 
     @abstractmethod
     async def execute_order(

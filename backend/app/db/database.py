@@ -236,6 +236,15 @@ class Database:
                     value_json TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS broker_credentials (
+                    provider TEXT NOT NULL,
+                    is_testnet INTEGER NOT NULL,
+                    encrypted_payload TEXT NOT NULL,
+                    base_url TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (provider, is_testnet)
+                );
                 """
             )
             self._ensure_account_locked(BrokerMode.PAPER.value)
@@ -859,3 +868,100 @@ class Database:
                 raise
 
             return self.get_account(BrokerMode.PAPER)
+
+    def upsert_broker_credentials(
+        self,
+        provider: str,
+        is_testnet: bool,
+        encrypted_payload: str,
+        base_url: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Insert or update encrypted credentials for a broker provider/environment."""
+        prov = provider.strip().lower()
+        testnet_flag = 1 if is_testnet else 0
+        now_iso = _to_iso(utc_now())
+        clean_url = base_url.strip().rstrip("/") if base_url and base_url.strip() else None
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO broker_credentials (
+                    provider, is_testnet, encrypted_payload, base_url, updated_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(provider, is_testnet) DO UPDATE SET
+                    encrypted_payload = excluded.encrypted_payload,
+                    base_url = excluded.base_url,
+                    updated_at = excluded.updated_at
+                """,
+                (prov, testnet_flag, encrypted_payload, clean_url, now_iso),
+            )
+            return {
+                "provider": prov,
+                "is_testnet": bool(testnet_flag),
+                "base_url": clean_url,
+                "updated_at": now_iso,
+            }
+
+    def get_broker_credentials(
+        self,
+        provider: str,
+        is_testnet: bool,
+    ) -> Optional[dict[str, Any]]:
+        """Fetch stored encrypted credentials row for a provider/environment, or None."""
+        prov = provider.strip().lower()
+        testnet_flag = 1 if is_testnet else 0
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT provider, is_testnet, encrypted_payload, base_url, updated_at
+                FROM broker_credentials
+                WHERE provider = ? AND is_testnet = ?
+                """,
+                (prov, testnet_flag),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "provider": row["provider"],
+                "is_testnet": bool(row["is_testnet"]),
+                "encrypted_payload": row["encrypted_payload"],
+                "base_url": row["base_url"],
+                "updated_at": row["updated_at"],
+            }
+
+    def delete_broker_credentials(
+        self,
+        provider: str,
+        is_testnet: bool,
+    ) -> bool:
+        """Delete stored credentials for a provider/environment. Returns True if removed."""
+        prov = provider.strip().lower()
+        testnet_flag = 1 if is_testnet else 0
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                DELETE FROM broker_credentials
+                WHERE provider = ? AND is_testnet = ?
+                """,
+                (prov, testnet_flag),
+            )
+            return cur.rowcount > 0
+
+    def list_broker_credentials_meta(self) -> list[dict[str, Any]]:
+        """List non-secret metadata for all stored broker credentials."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT provider, is_testnet, base_url, updated_at
+                FROM broker_credentials
+                ORDER BY provider ASC, is_testnet DESC
+                """
+            ).fetchall()
+            return [
+                {
+                    "provider": r["provider"],
+                    "is_testnet": bool(r["is_testnet"]),
+                    "base_url": r["base_url"],
+                    "updated_at": r["updated_at"],
+                }
+                for r in rows
+            ]

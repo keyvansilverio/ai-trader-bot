@@ -64,9 +64,24 @@ class Settings(BaseSettings):
     default_broker: BrokerMode = BrokerMode.PAPER
     live_trading_enabled: bool = False
 
+    credentials_encryption_key: str = ""
+
     binance_api_key: str = ""
     binance_api_secret: str = ""
     binance_testnet: bool = True
+    binance_base_url: str = ""
+
+    bybit_api_key: str = ""
+    bybit_api_secret: str = ""
+    bybit_testnet: bool = True
+
+    okx_api_key: str = ""
+    okx_api_secret: str = ""
+    okx_passphrase: str = ""
+    okx_demo: bool = True
+
+    kraken_api_key: str = ""
+    kraken_api_secret: str = ""
 
     alpaca_api_key: str = ""
     alpaca_api_secret: str = ""

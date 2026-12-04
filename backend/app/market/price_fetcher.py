@@ -24,6 +24,7 @@ from app.models import Candle, MarketType, Quote, utc_now
 logger = logging.getLogger(__name__)
 
 _BINANCE_BASE_URL = "https://api.binance.com"
+_BINANCE_VISION_URL = "https://data-api.binance.vision"
 _HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
 _ALPHA_VANTAGE_URL = "https://www.alphavantage.co/query"
 
@@ -144,6 +145,13 @@ class PriceFetcher:
                 response = await self._client.request(
                     method, url, params=params, json=json_body
                 )
+                if response.status_code in (403, 451):
+                    self._trigger_cooldown(provider)
+                    raise _ProviderHTTPError(
+                        provider,
+                        response.status_code,
+                        f"{provider} HTTP {response.status_code}",
+                    )
                 if response.status_code == 429 or response.status_code >= 500:
                     raise _ProviderHTTPError(
                         provider,
@@ -154,6 +162,8 @@ class PriceFetcher:
                 return response.json()
             except _ProviderHTTPError as exc:
                 last_exc = exc
+                if exc.status_code in (403, 451):
+                    raise
                 if attempt < self.max_retries:
                     delay = self.backoff_base * (2**attempt)
                     if delay > 0:
@@ -258,11 +268,23 @@ class PriceFetcher:
     ) -> Optional[Quote]:
         if not self.is_in_cooldown("binance_public"):
             try:
-                return await self._fetch_binance_quote(norm_symbol)
+                return await self._fetch_binance_quote(
+                    norm_symbol, base_url=_BINANCE_BASE_URL, provider="binance_public"
+                )
             except Exception as exc:
                 errors.append(f"binance_public: {exc}")
         else:
             errors.append("binance_public: in cooldown")
+
+        if not self.is_in_cooldown("binance_vision"):
+            try:
+                return await self._fetch_binance_quote(
+                    norm_symbol, base_url=_BINANCE_VISION_URL, provider="binance_vision"
+                )
+            except Exception as exc:
+                errors.append(f"binance_vision: {exc}")
+        else:
+            errors.append("binance_vision: in cooldown")
 
         if not self.is_in_cooldown("hyperliquid"):
             try:
@@ -279,11 +301,31 @@ class PriceFetcher:
     ) -> Optional[list[Candle]]:
         if not self.is_in_cooldown("binance_public"):
             try:
-                return await self._fetch_binance_candles(norm_symbol, timeframe, limit)
+                return await self._fetch_binance_candles(
+                    norm_symbol,
+                    timeframe,
+                    limit,
+                    base_url=_BINANCE_BASE_URL,
+                    provider="binance_public",
+                )
             except Exception as exc:
                 errors.append(f"binance_public: {exc}")
         else:
             errors.append("binance_public: in cooldown")
+
+        if not self.is_in_cooldown("binance_vision"):
+            try:
+                return await self._fetch_binance_candles(
+                    norm_symbol,
+                    timeframe,
+                    limit,
+                    base_url=_BINANCE_VISION_URL,
+                    provider="binance_vision",
+                )
+            except Exception as exc:
+                errors.append(f"binance_vision: {exc}")
+        else:
+            errors.append("binance_vision: in cooldown")
 
         if not self.is_in_cooldown("hyperliquid"):
             try:
@@ -363,12 +405,18 @@ class PriceFetcher:
 
         return None
 
-    async def _fetch_binance_quote(self, norm_symbol: str) -> Quote:
+    async def _fetch_binance_quote(
+        self,
+        norm_symbol: str,
+        *,
+        base_url: str = _BINANCE_BASE_URL,
+        provider: str = "binance_public",
+    ) -> Quote:
         binance_sym = _to_binance_symbol(norm_symbol)
         data = await self._request_json(
-            "binance_public",
+            provider,
             "GET",
-            f"{_BINANCE_BASE_URL}/api/v3/ticker/24hr",
+            f"{base_url}/api/v3/ticker/24hr",
             params={"symbol": binance_sym},
         )
         price = float(data["lastPrice"])
@@ -391,17 +439,23 @@ class PriceFetcher:
             change_24h_pct=change_pct,
             volume_24h=volume,
             timestamp=ts,
-            source="binance_public",
+            source=provider,
         )
 
     async def _fetch_binance_candles(
-        self, norm_symbol: str, timeframe: str, limit: int
+        self,
+        norm_symbol: str,
+        timeframe: str,
+        limit: int,
+        *,
+        base_url: str = _BINANCE_BASE_URL,
+        provider: str = "binance_public",
     ) -> list[Candle]:
         binance_sym = _to_binance_symbol(norm_symbol)
         rows = await self._request_json(
-            "binance_public",
+            provider,
             "GET",
-            f"{_BINANCE_BASE_URL}/api/v3/klines",
+            f"{base_url}/api/v3/klines",
             params={"symbol": binance_sym, "interval": timeframe, "limit": int(limit)},
         )
         candles: list[Candle] = []

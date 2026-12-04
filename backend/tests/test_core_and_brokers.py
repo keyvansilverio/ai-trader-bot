@@ -668,8 +668,26 @@ async def test_binance_testnet_hmac_signing_and_order(tmp_path: Path) -> None:
     captured: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers.get("X-MBX-APIKEY") == "my_api_key"
         assert request.url.host == "testnet.binance.vision"
+        if request.url.path == "/api/v3/time":
+            return httpx.Response(200, json={"serverTime": int(datetime.now(timezone.utc).timestamp() * 1000)})
+        if request.url.path == "/api/v3/exchangeInfo":
+            return httpx.Response(
+                200,
+                json={
+                    "symbols": [
+                        {
+                            "symbol": "BTCUSDT",
+                            "filters": [
+                                {"filterType": "LOT_SIZE", "minQty": "0.00001", "stepSize": "0.00001"},
+                                {"filterType": "NOTIONAL", "minNotional": "5.0"},
+                            ],
+                        }
+                    ]
+                },
+            )
+
+        assert request.headers.get("X-MBX-APIKEY") == "my_api_key"
         query = request.url.query.decode("utf-8")
         raw_without_sig, sig_part = query.rsplit("&signature=", 1)
         expected_sig = hmac.new(
@@ -678,6 +696,7 @@ async def test_binance_testnet_hmac_signing_and_order(tmp_path: Path) -> None:
         assert sig_part == expected_sig
         captured["path"] = request.url.path
         parsed = parse_qs(query)
+        assert parsed.get("recvWindow") == ["10000"]
         if "symbol" in parsed:
             captured["symbol"] = parsed["symbol"][0]
 

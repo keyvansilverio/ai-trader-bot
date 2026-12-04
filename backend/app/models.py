@@ -42,8 +42,24 @@ class BrokerMode(str, Enum):
     PAPER = "paper"
     BINANCE_TESTNET = "binance_testnet"
     BINANCE_LIVE = "binance_live"
+    BYBIT_TESTNET = "bybit_testnet"
+    BYBIT_LIVE = "bybit_live"
+    OKX_DEMO = "okx_demo"
+    OKX_LIVE = "okx_live"
+    KRAKEN_LIVE = "kraken_live"
     ALPACA_PAPER = "alpaca_paper"
     ALPACA_LIVE = "alpaca_live"
+
+
+LIVE_BROKER_MODES: frozenset[BrokerMode] = frozenset(
+    {
+        BrokerMode.BINANCE_LIVE,
+        BrokerMode.BYBIT_LIVE,
+        BrokerMode.OKX_LIVE,
+        BrokerMode.KRAKEN_LIVE,
+        BrokerMode.ALPACA_LIVE,
+    }
+)
 
 
 class Candle(BaseModel):
@@ -381,6 +397,52 @@ class ResetPaperResponse(BaseModel):
     timestamp: datetime = Field(default_factory=utc_now)
 
 
+class BrokerInfo(BaseModel):
+    """Public metadata and configuration status for a supported broker provider."""
+
+    provider: str
+    display_name: str
+    modes: list[BrokerMode]
+    supported_markets: list[MarketType]
+    configured_testnet: bool
+    configured_live: bool
+    masked_api_key_testnet: Optional[str] = None
+    masked_api_key_live: Optional[str] = None
+    base_url_testnet: Optional[str] = None
+    base_url_live: Optional[str] = None
+    requires_passphrase: bool = False
+    notes: str = ""
+
+
+class BrokerCredentialsInput(BaseModel):
+    """Encrypted credential payload submitted for a broker provider."""
+
+    api_key: str = Field(..., min_length=4)
+    api_secret: str = Field(..., min_length=4)
+    passphrase: Optional[str] = None
+    is_testnet: bool = True
+    base_url: Optional[str] = None
+
+
+class BrokerTestRequest(BaseModel):
+    """Request to test public reachability and authentication for a broker mode."""
+
+    mode: BrokerMode
+
+
+class BrokerTestResponse(BaseModel):
+    """Result of testing connectivity, authentication, and geo-restrictions."""
+
+    provider: str
+    mode: BrokerMode
+    reachable: bool
+    authenticated: bool
+    latency_ms: float
+    balance_summary: dict[str, float] = Field(default_factory=dict)
+    geo_restricted: bool = False
+    message: str = ""
+
+
 __all__ = [
     "AgentVote",
     "BacktestRequest",
@@ -388,7 +450,11 @@ __all__ = [
     "BotConfig",
     "BotEvent",
     "BotStatusResponse",
+    "BrokerCredentialsInput",
+    "BrokerInfo",
     "BrokerMode",
+    "BrokerTestRequest",
+    "BrokerTestResponse",
     "Candle",
     "ClosePositionRequest",
     "ClosePositionResponse",
@@ -397,6 +463,7 @@ __all__ = [
     "HealthResponse",
     "KillSwitchRequest",
     "KillSwitchResponse",
+    "LIVE_BROKER_MODES",
     "ManualOrderRequest",
     "ManualOrderResponse",
     "MarketType",

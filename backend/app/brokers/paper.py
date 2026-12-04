@@ -12,6 +12,7 @@ from app.db.database import Database, normalize_symbol
 from app.market.price_fetcher import PriceFetcher
 from app.models import (
     BrokerMode,
+    BrokerTestResponse,
     MarketType,
     OrderSide,
     Position,
@@ -36,6 +37,24 @@ class PaperBroker(BrokerAdapter):
     @property
     def mode(self) -> BrokerMode:
         return BrokerMode.PAPER
+
+    @property
+    def supported_markets(self) -> frozenset[MarketType]:
+        return frozenset({MarketType.CRYPTO, MarketType.US_STOCK})
+
+    async def test_connection(self) -> BrokerTestResponse:
+        account = self.db.get_account(BrokerMode.PAPER)
+        cash_balance = float(account.get("cash_balance", 0.0))
+        return BrokerTestResponse(
+            provider="paper",
+            mode=BrokerMode.PAPER,
+            reachable=True,
+            authenticated=True,
+            latency_ms=0.0,
+            balance_summary={"USD": round(cash_balance, 2)},
+            geo_restricted=False,
+            message="Paper broker ativo (simulação local).",
+        )
 
     async def execute_order(
         self,

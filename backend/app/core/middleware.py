@@ -44,7 +44,12 @@ def _extract_client_ip(request: Request, trust_proxy_headers: bool) -> str:
 def _is_sensitive_endpoint(method: str, path: str) -> bool:
     if method not in _SENSITIVE_METHODS:
         return False
-    if path.startswith("/api/bot/") or path.startswith("/api/orders/") or path == "/api/config":
+    if (
+        path.startswith("/api/bot/")
+        or path.startswith("/api/orders/")
+        or path.startswith("/api/brokers")
+        or path == "/api/config"
+    ):
         return True
     return path.startswith("/api/positions/") and path.endswith("/close")
 
@@ -96,7 +101,12 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 "default-src 'none'; frame-ancestors 'none'",
             )
 
-        if path == "/api/config" or path.startswith("/api/orders") or path.startswith("/api/bot"):
+        if (
+            path == "/api/config"
+            or path.startswith("/api/orders")
+            or path.startswith("/api/bot")
+            or path.startswith("/api/brokers")
+        ):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
 

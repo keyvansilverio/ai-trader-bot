@@ -21,6 +21,7 @@ from app.models import (
     DashboardSummary,
     KillSwitchRequest,
     KillSwitchResponse,
+    LIVE_BROKER_MODES,
     ManualOrderRequest,
     ManualOrderResponse,
     MarketType,
@@ -170,9 +171,29 @@ class TradingEngine:
         """Return the active BotConfig."""
         return self._config
 
+    async def reload_broker(self) -> None:
+        """Close and recreate the active broker adapter when credentials change."""
+        if self._explicit_broker is not None:
+            return
+        old = self._broker
+        self._broker = None
+        if old is not None and hasattr(old, "aclose"):
+            try:
+                await old.aclose()
+            except Exception:
+                pass
+        from app.brokers.factory import create_broker
+
+        self._broker = create_broker(
+            self._config.broker,
+            self.db,
+            self.price_fetcher,
+            self.settings,
+        )
+
     async def update_config(self, new_config: BotConfig) -> BotConfig:
         """Validate, persist, and apply a new BotConfig."""
-        if new_config.broker in (BrokerMode.BINANCE_LIVE, BrokerMode.ALPACA_LIVE):
+        if new_config.broker in LIVE_BROKER_MODES:
             if not (new_config.live_trading_enabled and self.settings.live_trading_enabled):
                 raise PermissionError(
                     "Switching to live broker requires live_trading_enabled=True in both "
@@ -184,14 +205,7 @@ class TradingEngine:
         self._sync_llm_agent_config()
 
         if broker_changed and self._explicit_broker is None:
-            from app.brokers.factory import create_broker
-
-            self._broker = create_broker(
-                self._config.broker,
-                self.db,
-                self.price_fetcher,
-                self.settings,
-            )
+            await self.reload_broker()
 
         self._emit_event(
             "bot_status",
@@ -286,8 +300,17 @@ class TradingEngine:
         async with self._tick_lock:
             tick_at = utc_now()
             broker = self._get_broker()
+            supported_markets = getattr(
+                broker,
+                "supported_markets",
+                frozenset({MarketType.CRYPTO, MarketType.US_STOCK}),
+            )
 
-            enabled_items = [w for w in self._config.watchlist if w.enabled]
+            enabled_items = [
+                w
+                for w in self._config.watchlist
+                if w.enabled and w.market in supported_markets
+            ]
             open_positions = await broker.get_positions()
 
             quote_targets: dict[str, tuple[str, MarketType]] = {}
@@ -629,6 +652,15 @@ class TradingEngine:
             raise PermissionError("Kill switch is active; manual orders are blocked.")
 
         broker = self._get_broker()
+        supported_markets = getattr(
+            broker,
+            "supported_markets",
+            frozenset({MarketType.CRYPTO, MarketType.US_STOCK}),
+        )
+        if request.market not in supported_markets:
+            raise ValueError(
+                f"Broker {self._config.broker.value} does not support market {request.market.value}."
+            )
         norm_symbol = normalize_symbol(request.symbol, request.market)
         quote = await self.price_fetcher.get_quote(norm_symbol, request.market)
         price = float(quote.price)

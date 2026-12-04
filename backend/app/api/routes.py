@@ -11,14 +11,21 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, WebSocket, W
 from fastapi.responses import JSONResponse
 
 from app.api.deps import ServiceContainer, get_container, verify_api_token, verify_ws_token
+from app.brokers.factory import create_broker
+from app.core.crypto_vault import CredentialsVault, mask_api_key
 from app.db.database import normalize_symbol as _db_normalize_symbol
 from app.models import (
+    LIVE_BROKER_MODES,
     BacktestRequest,
     BacktestResult,
     BotConfig,
     BotEvent,
     BotStatusResponse,
+    BrokerCredentialsInput,
+    BrokerInfo,
     BrokerMode,
+    BrokerTestRequest,
+    BrokerTestResponse,
     Candle,
     ClosePositionRequest,
     ClosePositionResponse,
@@ -346,6 +353,249 @@ async def reset_paper_portfolio(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
+_BROKER_PROVIDERS: tuple[str, ...] = ("binance", "bybit", "okx", "kraken", "alpaca")
+
+_PROVIDER_SPECS: dict[str, dict[str, object]] = {
+    "binance": {
+        "display_name": "Binance Spot",
+        "modes": [BrokerMode.BINANCE_TESTNET, BrokerMode.BINANCE_LIVE],
+        "supported_markets": [MarketType.CRYPTO],
+        "requires_passphrase": False,
+        "has_testnet": True,
+        "notes": (
+            "Suporta Spot Testnet e Live. IPs dos EUA (ex.: OCI US-East) podem receber "
+            "HTTP 451 em api.binance.com; configure https://api.binance.us na URL base "
+            "ou use backend local no Brasil."
+        ),
+    },
+    "bybit": {
+        "display_name": "Bybit V5 Unified",
+        "modes": [BrokerMode.BYBIT_TESTNET, BrokerMode.BYBIT_LIVE],
+        "supported_markets": [MarketType.CRYPTO],
+        "requires_passphrase": False,
+        "has_testnet": True,
+        "notes": "Suporta Bybit V5 Unified Spot Testnet e Live (IPs dos EUA podem receber HTTP 403).",
+    },
+    "okx": {
+        "display_name": "OKX V5",
+        "modes": [BrokerMode.OKX_DEMO, BrokerMode.OKX_LIVE],
+        "supported_markets": [MarketType.CRYPTO],
+        "requires_passphrase": True,
+        "has_testnet": True,
+        "notes": "Suporta Conta Demo (x-simulated-trading) e Live. Requer API Key, Secret e Passphrase.",
+    },
+    "kraken": {
+        "display_name": "Kraken Spot",
+        "modes": [BrokerMode.KRAKEN_LIVE],
+        "supported_markets": [MarketType.CRYPTO],
+        "requires_passphrase": False,
+        "has_testnet": False,
+        "notes": "Apenas modo Live (Kraken Spot). Requer API Secret em Base64.",
+    },
+    "alpaca": {
+        "display_name": "Alpaca Markets",
+        "modes": [BrokerMode.ALPACA_PAPER, BrokerMode.ALPACA_LIVE],
+        "supported_markets": [MarketType.US_STOCK, MarketType.CRYPTO],
+        "requires_passphrase": False,
+        "has_testnet": True,
+        "notes": "Suporta Ações dos EUA (day) e Cripto USD (gtc) em Paper e Live.",
+    },
+}
+
+_TESTNET_MODES: frozenset[BrokerMode] = frozenset(
+    {
+        BrokerMode.BINANCE_TESTNET,
+        BrokerMode.BYBIT_TESTNET,
+        BrokerMode.OKX_DEMO,
+        BrokerMode.ALPACA_PAPER,
+    }
+)
+
+
+def _validate_provider(provider: str) -> str:
+    prov = provider.strip().lower()
+    if prov not in _PROVIDER_SPECS:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unsupported broker provider: {provider}",
+        )
+    return prov
+
+
+def _env_slot_status(
+    provider: str, is_testnet: bool, container: ServiceContainer
+) -> tuple[bool, Optional[str], Optional[str]]:
+    """Return `(configured, masked_key, base_url)` from `.env` fallback when vault has no entry."""
+    s = container.settings
+    if provider == "binance":
+        base_url_val = (
+            s.binance_base_url.strip().rstrip("/") or None
+            if bool(s.binance_testnet) == is_testnet
+            else None
+        )
+        if bool(s.binance_testnet) == is_testnet and s.binance_api_key and s.binance_api_secret:
+            return True, mask_api_key(s.binance_api_key), base_url_val
+        return False, None, base_url_val
+    if provider == "bybit":
+        if bool(s.bybit_testnet) == is_testnet and s.bybit_api_key and s.bybit_api_secret:
+            return True, mask_api_key(s.bybit_api_key), None
+        return False, None, None
+    if provider == "okx":
+        if bool(s.okx_demo) == is_testnet and s.okx_api_key and s.okx_api_secret and s.okx_passphrase:
+            return True, mask_api_key(s.okx_api_key), None
+        return False, None, None
+    if provider == "kraken":
+        if not is_testnet and s.kraken_api_key and s.kraken_api_secret:
+            return True, mask_api_key(s.kraken_api_key), None
+        return False, None, None
+    if provider == "alpaca":
+        if bool(s.alpaca_paper) == is_testnet and s.alpaca_api_key and s.alpaca_api_secret:
+            return True, mask_api_key(s.alpaca_api_key), None
+        return False, None, None
+    return False, None, None
+
+
+def _vault_slot_status(
+    provider: str, is_testnet: bool, container: ServiceContainer
+) -> tuple[bool, Optional[str], Optional[str]]:
+    row = container.db.get_broker_credentials(provider, is_testnet)
+    if row is not None:
+        try:
+            vault = CredentialsVault(settings=container.settings)
+            payload = vault.decrypt_payload(row["encrypted_payload"])
+            key = str(payload.get("api_key") or "").strip()
+            secret = str(payload.get("api_secret") or "").strip()
+            if key and secret:
+                return True, mask_api_key(key), row.get("base_url")
+        except Exception:
+            pass
+    return _env_slot_status(provider, is_testnet, container)
+
+
+def _build_broker_info(provider: str, container: ServiceContainer) -> BrokerInfo:
+    spec = _PROVIDER_SPECS[provider]
+    has_testnet = bool(spec["has_testnet"])
+    if has_testnet:
+        cfg_test, mask_test, url_test = _vault_slot_status(provider, True, container)
+    else:
+        cfg_test, mask_test, url_test = False, None, None
+    cfg_live, mask_live, url_live = _vault_slot_status(provider, False, container)
+    return BrokerInfo(
+        provider=provider,
+        display_name=str(spec["display_name"]),
+        modes=list(spec["modes"]),  # type: ignore[arg-type]
+        supported_markets=list(spec["supported_markets"]),  # type: ignore[arg-type]
+        configured_testnet=cfg_test,
+        configured_live=cfg_live,
+        masked_api_key_testnet=mask_test,
+        masked_api_key_live=mask_live,
+        base_url_testnet=url_test,
+        base_url_live=url_live,
+        requires_passphrase=bool(spec["requires_passphrase"]),
+        notes=str(spec["notes"]),
+    )
+
+
+@router.get("/brokers", response_model=list[BrokerInfo])
+async def list_brokers(
+    container: ServiceContainer = Depends(get_container),
+) -> list[BrokerInfo]:
+    """List supported broker providers, modes, and masked credential status."""
+    return [_build_broker_info(prov, container) for prov in _BROKER_PROVIDERS]
+
+
+@router.put("/brokers/{provider}/credentials", response_model=BrokerInfo)
+async def save_broker_credentials(
+    provider: str,
+    body: BrokerCredentialsInput,
+    container: ServiceContainer = Depends(get_container),
+) -> BrokerInfo:
+    """Encrypt and persist broker credentials in SQLite using AES-256-GCM."""
+    prov = _validate_provider(provider)
+    if prov == "okx" and not (body.passphrase and body.passphrase.strip()):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="OKX credentials require a non-empty passphrase.",
+        )
+
+    clean_url: Optional[str] = None
+    if body.base_url and body.base_url.strip():
+        candidate = body.base_url.strip().rstrip("/")
+        if not (candidate.startswith("https://") or candidate.startswith("http://")):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="base_url must start with https:// or http://",
+            )
+        clean_url = candidate
+
+    effective_is_testnet = False if prov == "kraken" else bool(body.is_testnet)
+    vault = CredentialsVault(settings=container.settings)
+    encrypted = vault.encrypt_payload(
+        {
+            "api_key": body.api_key.strip(),
+            "api_secret": body.api_secret.strip(),
+            "passphrase": body.passphrase.strip() if body.passphrase else None,
+        }
+    )
+    container.db.upsert_broker_credentials(
+        prov,
+        effective_is_testnet,
+        encrypted,
+        base_url=clean_url,
+    )
+    try:
+        await container.engine.reload_broker()
+    except PermissionError:
+        pass
+    return _build_broker_info(prov, container)
+
+
+@router.delete("/brokers/{provider}/credentials", response_model=BrokerInfo)
+async def delete_broker_credentials(
+    provider: str,
+    is_testnet: bool = Query(default=True),
+    container: ServiceContainer = Depends(get_container),
+) -> BrokerInfo:
+    """Remove stored encrypted credentials for a broker provider/environment."""
+    prov = _validate_provider(provider)
+    effective_is_testnet = False if prov == "kraken" else bool(is_testnet)
+    container.db.delete_broker_credentials(prov, effective_is_testnet)
+    try:
+        await container.engine.reload_broker()
+    except PermissionError:
+        pass
+    return _build_broker_info(prov, container)
+
+
+@router.post("/brokers/{provider}/test", response_model=BrokerTestResponse)
+async def test_broker_connection(
+    provider: str,
+    body: BrokerTestRequest,
+    container: ServiceContainer = Depends(get_container),
+) -> BrokerTestResponse:
+    """Test reachability, authentication, and geo-restrictions for a broker mode."""
+    prov = _validate_provider(provider)
+    allowed_modes = _PROVIDER_SPECS[prov]["modes"]
+    if body.mode not in allowed_modes:  # type: ignore[operator]
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Mode {body.mode.value} is not valid for provider {prov}",
+        )
+
+    adapter = create_broker(
+        body.mode,
+        container.db,
+        container.price_fetcher,
+        container.settings,
+        _allow_live_read_only_test=True,
+    )
+    try:
+        return await adapter.test_connection()
+    finally:
+        if hasattr(adapter, "aclose"):
+            await adapter.aclose()
+
+
 @router.get("/config", response_model=BotConfig)
 async def get_config(container: ServiceContainer = Depends(get_container)) -> BotConfig:
     """Return the active BotConfig."""
@@ -358,7 +608,7 @@ async def update_config(
     container: ServiceContainer = Depends(get_container),
 ) -> BotConfig:
     """Validate, persist, and apply a new BotConfig."""
-    if config.broker in (BrokerMode.BINANCE_LIVE, BrokerMode.ALPACA_LIVE):
+    if config.broker in LIVE_BROKER_MODES:
         if not (config.live_trading_enabled and container.settings.live_trading_enabled):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
