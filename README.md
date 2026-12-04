@@ -1,6 +1,6 @@
 # AI Trader Bot
 
-Bot autônomo de trading multi-mercado (**Criptomoedas + Ações Americanas**) com backend em **FastAPI** e aplicativo Android em **Flutter** otimizado para **Samsung Galaxy Tab S8+**.
+Bot autônomo de trading multi-mercado (**Criptomoedas + Ações B3 Brasil + Ações Americanas**) com backend em **FastAPI** e aplicativo Android em **Flutter** otimizado para **Samsung Galaxy Tab S8+**.
 
 Inspirado no [HKUDS/AI-Trader](https://github.com/HKUDS/AI-Trader), combinando inteligência coletiva multi-agente, indicadores quantitativos determinísticos em NumPy, analista LLM opcional e uma camada rígida de proteção de capital (**RiskGuardian**).
 
@@ -8,7 +8,7 @@ Inspirado no [HKUDS/AI-Trader](https://github.com/HKUDS/AI-Trader), combinando i
 >
 > Este software é fornecido para fins **educacionais, de pesquisa e simulação (Paper Trading)**. Operações algorítmicas e automatizadas em mercados de criptomoedas e renda variável envolvem **risco substancial de perda financeira**, incluindo perda total do capital. Resultados passados em backtests ou paper trading **não garantem** retornos futuros.
 >
-> - **Modo Simulado por Padrão**: O sistema inicia com `DEFAULT_BROKER=paper` e `LIVE_TRADING_ENABLED=false`. Ordens reais (`binance_live`, `bybit_live`, `okx_live`, `kraken_live`, `alpaca_live`) ficam **bloqueadas** por padrão.
+> - **Modo Simulado por Padrão**: O sistema inicia com `DEFAULT_BROKER=paper` e `LIVE_TRADING_ENABLED=false`. Ordens reais (`toro_live`, `b3_mt5_live`, `mercadobitcoin_live`, `foxbit_live`, `binance_live`, `bybit_live`, `okx_live`, `kraken_live`) ficam **bloqueadas** por padrão.
 > - **Sem Recomendação Financeira**: Sinais gerados pelos agentes técnicos ou por modelos LLM não constituem recomendação de investimento. Você é integralmente responsável por quaisquer ordens enviadas com fundos reais.
 
 ---
@@ -34,6 +34,7 @@ Antes de qualquer ordem chegar à corretora, o `RiskGuardian` (`backend/app/risk
 
 ### 3. Mercados, Dados e Backtesting
 - **Cripto (`crypto`)**: pares como `BTC/USDT`, `ETH/USDT`, `SOL/USDT` via REST público da Binance (`api.binance.com` com fallback automático para `data-api.binance.vision` e Hyperliquid em caso de geo-restrição HTTP 451 ou indisponibilidade), cache TTL e cooldown em HTTP 429/5xx.
+- **Ações B3 Brasil (`b3_stock`)**: tickers como `PETR4`, `VALE3`, `ITUB4`, `BOVA11` via `yfinance` com sufixo automático `.SA` (`PETR4.SA`, etc.).
 - **Ações EUA (`us_stock`)**: tickers como `AAPL`, `NVDA`, `MSFT`, `SPY` via `yfinance` com fallback opcional para Alpha Vantage (`ALPHA_VANTAGE_API_KEY`).
 - **Backtest Lab (`POST /api/backtest`)**: simula exatamente a mesma cadeia `Indicadores -> SignalAggregator -> RiskGuardian -> Taxas/Slippage -> SL/TP` sobre dados históricos, retornando retorno total, Sharpe, win rate, profit factor, max drawdown e curva de patrimônio.
 
@@ -50,7 +51,7 @@ flowchart LR
         BackupScript["backup-db.sh (AES-256)"] -.->|"Snapshot criptografado"| SQLite
     end
 
-    FastAPI -->|"Cotações e ordens"| ExternalAPIs["APIs Externas (Binance/Hyperliquid, yfinance/Alpha Vantage, Binance Testnet/Alpaca opcional, LLM opcional)"]
+    FastAPI -->|"Cotações e ordens"| ExternalAPIs["APIs Externas (Binance/Hyperliquid, yfinance/Alpha Vantage, Toro/Clear/Rico/XP MT5 Bridge, Mercado Bitcoin, Foxbit, OKX/Bybit/Kraken, LLM opcional)"]
     BackupScript -->|"Upload privado"| ObjectStorage["OCI Object Storage (ai-trader-backups, AES-256)"]
 
     subgraph CI["GitHub Actions CI (Pipeline Separado)"]
@@ -83,7 +84,7 @@ flowchart TD
         Engine --> Agents["Agentes (Trend, MeanReversion, Breakout, LLM opcional)"]
         Agents --> Aggregator["SignalAggregator (Consenso)"]
         Aggregator --> Guardian["RiskGuardian (Veto e ATR)"]
-        Guardian --> Broker["BrokerAdapter (Paper / Binance / Bybit / OKX / Kraken / Alpaca)"]
+        Guardian --> Broker["BrokerAdapter (Paper / Toro MT5 / B3 MT5 / Mercado Bitcoin / Foxbit / Binance / OKX / Bybit / Kraken)"]
         Broker --> DB["Database (SQLite WAL)"]
         Engine --> DB
         Backtester --> PriceFetcher
@@ -131,7 +132,7 @@ ai-trader-bot/
 │   ├── app/
 │   │   ├── agents/          # Trend, MeanReversion, Breakout, LLM, Consensus
 │   │   ├── api/             # FastAPI deps (Bearer auth) e rotas REST + WS /ws/live
-│   │   ├── brokers/         # Paper, Binance, Bybit, OKX, Kraken, Alpaca e factory
+│   │   ├── brokers/         # Paper, Toro/B3 MT5 Bridge, Mercado Bitcoin, Foxbit, Binance, OKX, Bybit, Kraken e factory
 │   │   ├── core/            # Settings (.env), cofre AES-256-GCM, watchlist, taxas e slippage
 │   │   ├── db/              # SQLite WAL thread-safe + normalização de símbolos
 │   │   ├── engine/          # TradingEngine (loop + SL/TP) e BacktestRunner
@@ -143,6 +144,7 @@ ai-trader-bot/
 │   ├── tests/               # Suíte pytest (core, strategy/risk, backtester, API e OWASP security)
 │   ├── pyproject.toml       # Configuração Ruff e metadados
 │   └── requirements.txt
+├── mt5_bridge/              # Servidor FastAPI Windows p/ MetaTrader 5 gratuito (Toro, Clear, Rico, XP, Genial)
 ├── android_app/             # App Flutter (Dark Financial Terminal PT-BR para Tab S8+)
 ├── infra/
 │   ├── compose/             # docker-compose.yml (local) e docker-compose.oci.yml (Caddy + API)
@@ -331,41 +333,49 @@ Por padrão no `.env.example`, `APP_API_TOKEN=` fica vazio em `APP_ENV=developme
 2. Em modo `production`, `/docs`, `/redoc` e `/openapi.json` são desativados automaticamente, todas as rotas `/api/*` (exceto `/api/health`, `/health/live` e `/health/ready`) exigem `Authorization: Bearer <APP_API_TOKEN>`, e o WebSocket `/ws/live` exige `?token=<APP_API_TOKEN>` (ou header Bearer).
 3. Informe o mesmo token na tela **Configurações** do app Android (o app salva no Android Keystore).
 
-### Corretoras Suportadas e Cofre Criptografado AES-256-GCM
+### Corretoras Suportadas (Brasil + Cripto Global) e Cofre Criptografado AES-256-GCM
 
-O backend suporta **10 modos de corretora** cobrindo simulação, Testnet/Demo e operação real em Cripto e Ações Americanas:
+O backend suporta **14 modos de corretora** cobrindo simulação, contas Demo/Testnet gratuitas no Brasil e no exterior, e operação real em **Ações B3 (`b3_stock`)**, **Cripto (`crypto`)** e **Ações EUA (`us_stock`)**:
 
-| Corretora | Modos (`BrokerMode`) | Mercados | Observações |
-|---|---|---|---|
-| **Paper Trading** | `paper` | `crypto`, `us_stock` | Simulação local padrão sem risco financeiro. |
-| **Binance Spot / Testnet / US** | `binance_testnet`, `binance_live` | `crypto` | HMAC-SHA256, sync de relógio, `LOT_SIZE`/`minNotional`, URL base opcional (ex.: `https://api.binance.us`). |
-| **Bybit V5** | `bybit_testnet`, `bybit_live` | `crypto` | API Spot V5 (`api-testnet.bybit.com` / `api.bybit.com`) com detecção automática de geo-restrição (HTTP 403/451). |
-| **OKX V5 Demo / Live** | `okx_demo`, `okx_live` | `crypto` | API V5 (`www.okx.com`) com header `x-simulated-trading: 1` no modo Demo; requer `Passphrase`. |
-| **Kraken Spot** | `kraken_live` | `crypto` | API Spot (`api.kraken.com`, HMAC-SHA512); possui apenas ambiente Live (sujeito à trava dupla). |
-| **Alpaca** | `alpaca_paper`, `alpaca_live` | `us_stock`, `crypto` | Suporta ações dos EUA e pares cripto (`BTC/USD`, etc.) via Paper (`paper-api.alpaca.markets`) ou Live. |
+| Corretora | Provedor (`/api/brokers`) | Modos (`BrokerMode`) | Mercados | Observações |
+|---|---|---|---|---|
+| **Paper Trading** | — | `paper` | `crypto`, `b3_stock`, `us_stock` | Simulação local padrão sem risco financeiro. |
+| **Toro Investimentos (MT5)** | `toro` | `toro_demo`, `toro_live` | `b3_stock` | Gratuito via terminal MetaTrader 5 + `mt5_bridge/` (`PETR4`, `VALE3`, `ITUB4`, `BOVA11`). |
+| **B3 MT5 — Clear / Rico / XP / Genial** | `b3_mt5` | `b3_mt5_demo`, `b3_mt5_live` | `b3_stock` | Gratuito via MetaTrader 5 oficial da corretora + `mt5_bridge/` (sem taxa de plataforma). |
+| **Mercado Bitcoin (API v4)** | `mercadobitcoin` | `mercadobitcoin_live` | `crypto` | Corretora brasileira (`api.mercadobitcoin.net/api/v4`); autenticação `login`/`password` + pares `*-BRL`. |
+| **Foxbit (API v3)** | `foxbit` | `foxbit_live` | `crypto` | Corretora brasileira (`api.foxbit.com.br/rest/v3`); HMAC-SHA256 + pares `btcbrl`, `ethbrl`, `solbrl`, `usdtbrl`. |
+| **Binance Spot / Testnet / US** | `binance` | `binance_testnet`, `binance_live` | `crypto` | HMAC-SHA256, sync de relógio, `LOT_SIZE`/`minNotional`, URL base opcional (ex.: `https://api.binance.us`). |
+| **OKX V5 Demo / Live** | `okx` | `okx_demo`, `okx_live` | `crypto` | API V5 (`www.okx.com`) com header `x-simulated-trading: 1` no modo Demo; requer `Passphrase`. |
+| **Bybit V5** | `bybit` | `bybit_testnet`, `bybit_live` | `crypto` | API Spot V5 (`api-testnet.bybit.com` / `api.bybit.com`) com detecção automática de geo-restrição (HTTP 403/451). |
+| **Kraken Spot** | `kraken` | `kraken_live` | `crypto` | API Spot (`api.kraken.com`, HMAC-SHA512); possui apenas ambiente Live (sujeito à trava dupla). |
+
+#### Como Usar Corretoras Brasileiras Gratuitas na B3 (`mt5_bridge/`)
+As corretoras **Toro Investimentos**, **Clear**, **Rico**, **XP** e **Genial** disponibilizam gratuitamente o terminal **MetaTrader 5** para B3 (com conta Demo gratuita e corretagem zero para ações com RLP ativo conforme política vigente):
+1. Ative o **MetaTrader 5** no portal da sua corretora e faça login no terminal Windows (habilitando **Algo Trading**).
+2. No mesmo PC/VPS Windows, suba o servidor ponte em [`mt5_bridge/README.md`](mt5_bridge/README.md) (`MT5_BRIDGE_TOKEN` + `MT5_BRIDGE_SECRET` via Tailscale, túnel SSH reverso ou proxy HTTPS).
+3. No **Samsung Tab S8+**, selecione `toro` ou `b3_mt5` no card **Integração com Corretoras (Cofre AES-256)** e preencha **Bridge Token**, **Bridge Secret** e **URL do Bridge MT5**.
 
 #### Configurar e Testar Chaves pelo Samsung Tab S8+ (Cofre AES-256)
 Não é necessário editar arquivos `.env` manualmente para trocar ou testar credenciais de corretoras:
 1. No servidor (`.env`), defina uma chave mestra forte em `CREDENTIALS_ENCRYPTION_KEY` (ex.: `openssl rand -hex 32`; caso omitida em dev, o backend usa derivação a partir de `APP_API_TOKEN` ou segredo efêmero em memória — em produção na OCI defina `CREDENTIALS_ENCRYPTION_KEY` no `.env` para persistir o cofre entre reinícios).
 2. No aplicativo do **Samsung Tab S8+**, abra a aba **Configurações** e acesse o card **Integração com Corretoras (Cofre AES-256)**:
-   - Selecione a corretora desejada (**Binance**, **Bybit**, **OKX**, **Kraken** ou **Alpaca**). O badge indica se há chave salva (`Testnet OK` / `Live OK`) e exibe apenas a versão mascarada da chave (segredos e passphrases nunca são retornados pela API).
-   - Alterne entre **Testnet / Demo** e **Live (Real)** (Kraken opera apenas em Live).
-   - Preencha **API Key**, **API Secret**, **Passphrase** (exibida automaticamente para **OKX**) e, se desejar, uma **URL Base Opcional** (como `https://api.binance.us`).
+   - Selecione uma das **8 corretoras** (**Toro**, **B3 MT5 (Clear/Rico/XP/Genial)**, **Mercado Bitcoin**, **Foxbit**, **Binance**, **OKX**, **Bybit** ou **Kraken**). O badge indica se há chave salva (`Testnet OK` / `Live OK`) e exibe apenas a versão mascarada da chave (segredos e passphrases nunca são retornados pela API).
+   - Os campos adaptam-se automaticamente à corretora selecionada: **Bridge Token / Bridge Secret / URL do Bridge MT5** (`toro`, `b3_mt5`), **Login API v4 / Password API v4** (`mercadobitcoin`), ou **API Key / API Secret** (+ **Passphrase** para `okx`, + **URL Base Opcional**).
    - Toque em **Salvar Chaves** para criptografar os segredos via **AES-256-GCM** (PBKDF2-HMAC-SHA256 com 200.000 iterações) no SQLite e recarregar o motor automaticamente, **Testar Corretora** para verificar conectividade, latência em ms, autenticação e saldos, ou **Remover Chaves** para apagar as credenciais do cofre.
-3. Para selecionar o modo ativo do bot, utilize o seletor de corretora em **Configurações** (`Paper`, `Binance Testnet`, `Bybit Testnet`, `OKX Demo`, `Alpaca Paper` ou os modos `*_live`).
+3. Para selecionar o modo ativo do bot, utilize o seletor de corretora em **Configurações** (`Paper`, `Toro Demo`, `B3 MT5 Demo`, `Binance Testnet`, `OKX Demo`, `Bybit Testnet` ou os modos `*_live`).
 
 > **Comportamento de Geo-Restrição na OCI (`us-ashburn-1` / EUA):**
 > A VM Always Free da Oracle Cloud fica nos EUA (`us-ashburn-1`), onde a API global da Binance (`api.binance.com` e `testnet.binance.vision`) e alguns endpoints globais podem retornar **HTTP 451** (ou HTTP 403) por restrição geográfica de IP americano:
-> - **Na OCI (EUA):** cotações públicas cripto continuam funcionando normalmente via fallback automático para **`data-api.binance.vision`** (e Hyperliquid), enquanto **OKX (`okx_demo` / `okx_live`)**, **Kraken (`kraken_live`)**, **Alpaca (`alpaca_paper` / `alpaca_live`)** e **Binance.US** (`https://api.binance.us` na URL base opcional) operam diretamente a partir da OCI. O teste de conexão detecta HTTP 451/403 e sinaliza `geo_restricted: true` com banner explicativo no tablet.
-> - **No Brasil / Backend Local:** a **Binance global e Binance Spot Testnet** (`api.binance.com` / `testnet.binance.vision`) funcionam diretamente sem restrição geográfica ao rodar o backend localmente no Mac ou em servidor fora dos EUA.
+> - **Na OCI (EUA):** cotações públicas cripto continuam funcionando normalmente via fallback automático para **`data-api.binance.vision`** (e Hyperliquid) e ações B3 via **`yfinance` (`.SA`)**, enquanto **Toro / B3 MT5 Bridge**, **Mercado Bitcoin**, **Foxbit**, **OKX (`okx_demo` / `okx_live`)**, **Kraken (`kraken_live`)** e **Binance.US** (`https://api.binance.us` na URL base opcional) operam a partir da OCI. O teste de conexão detecta HTTP 451/403 e sinaliza `geo_restricted: true` com banner explicativo no tablet.
+> - **No Brasil / Backend Local:** a **Binance global e Binance Spot Testnet** (`api.binance.com` / `testnet.binance.vision`), **Toro/Clear/Rico/XP MT5**, **Mercado Bitcoin** e **Foxbit** funcionam diretamente sem restrição geográfica.
 
 ### Como Ativar Live Trading (`*_live` — Opt-In Duplo)
-Por segurança, o sistema implementa uma **trava dupla obrigatória** para impedir acionamento acidental com dinheiro real em qualquer dos 5 modos reais (`binance_live`, `bybit_live`, `okx_live`, `kraken_live`, `alpaca_live`):
+Por segurança, o sistema implementa uma **trava dupla obrigatória** para impedir acionamento acidental com dinheiro real em qualquer dos 8 modos reais (`toro_live`, `b3_mt5_live`, `mercadobitcoin_live`, `foxbit_live`, `binance_live`, `bybit_live`, `okx_live`, `kraken_live`):
 1. **Lado do Servidor (`.env`)**: você deve definir explicitamente:
    ```env
    LIVE_TRADING_ENABLED=true
    ```
-   Além de possuir credenciais reais salvas no cofre AES-256-GCM (via Tab S8+) ou definidas no `.env` (`BINANCE_API_KEY`/`BINANCE_API_SECRET`, `BYBIT_API_KEY`/`BYBIT_API_SECRET`, `OKX_API_KEY`/`OKX_API_SECRET`/`OKX_PASSPHRASE`, `KRAKEN_API_KEY`/`KRAKEN_API_SECRET` ou `ALPACA_API_KEY`/`ALPACA_API_SECRET`).
+   Além de possuir credenciais reais salvas no cofre AES-256-GCM (via Tab S8+) ou definidas no `.env` (`TORO_BRIDGE_*`, `B3_MT5_BRIDGE_*`, `MERCADOBITCOIN_API_*`, `FOXBIT_API_*`, `BINANCE_API_*`, `OKX_API_*`, `BYBIT_API_*` ou `KRAKEN_API_*`).
 2. **Lado do Cliente (`PUT /api/config` ou app Tablet)**: o app exige **confirmação dupla** antes de enviar `live_trading_enabled: true` junto com `broker` em modo `*_live`.
    - Se apenas um dos lados estiver `false`, o backend recusa com **HTTP `403 Forbidden`** e o adaptador da corretora bloqueia a execução de ordens com `PermissionError`.
 3. Mantenha sempre limites conservadores de `max_position_pct`, `max_daily_loss_pct`, `stop_loss_pct` e utilize o botão vermelho **KILL SWITCH** na barra superior do tablet para parar o bot e liquidar posições imediatamente em emergências.
