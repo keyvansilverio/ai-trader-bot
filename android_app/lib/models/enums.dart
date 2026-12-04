@@ -51,11 +51,16 @@ enum SignalAction {
 }
 
 enum BrokerMode {
-  paper('paper', 'PAPER', 'Simulador Paper'),
-  binanceTestnet('binance_testnet', 'TESTNET', 'Binance Testnet'),
-  binanceLive('binance_live', 'LIVE', 'Binance Live (Real)'),
-  alpacaPaper('alpaca_paper', 'PAPER', 'Alpaca Paper'),
-  alpacaLive('alpaca_live', 'LIVE', 'Alpaca Live (Real)');
+  paper('paper', 'PAPER', 'Paper'),
+  binanceTestnet('binance_testnet', 'BINANCE TESTNET', 'Binance Testnet'),
+  binanceLive('binance_live', 'BINANCE LIVE', 'Binance Live'),
+  bybitTestnet('bybit_testnet', 'BYBIT TESTNET', 'Bybit Testnet'),
+  bybitLive('bybit_live', 'BYBIT LIVE', 'Bybit Live'),
+  okxDemo('okx_demo', 'OKX DEMO', 'OKX Demo'),
+  okxLive('okx_live', 'OKX LIVE', 'OKX Live'),
+  krakenLive('kraken_live', 'KRAKEN LIVE', 'Kraken Live'),
+  alpacaPaper('alpaca_paper', 'ALPACA PAPER', 'Alpaca Paper'),
+  alpacaLive('alpaca_live', 'ALPACA LIVE', 'Alpaca Live');
 
   const BrokerMode(this.apiValue, this.shortBadge, this.labelPt);
 
@@ -64,7 +69,17 @@ enum BrokerMode {
   final String labelPt;
 
   bool get isLive =>
-      this == BrokerMode.binanceLive || this == BrokerMode.alpacaLive;
+      this == BrokerMode.binanceLive ||
+      this == BrokerMode.bybitLive ||
+      this == BrokerMode.okxLive ||
+      this == BrokerMode.krakenLive ||
+      this == BrokerMode.alpacaLive;
+
+  bool get isTestnetOrDemo =>
+      this == BrokerMode.binanceTestnet ||
+      this == BrokerMode.bybitTestnet ||
+      this == BrokerMode.okxDemo ||
+      this == BrokerMode.alpacaPaper;
 
   static BrokerMode fromApi(String? value) {
     return BrokerMode.values.firstWhere(

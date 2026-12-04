@@ -26,6 +26,7 @@ class DemoSimulator {
   final List<ConsensusSignal> _signals = [];
   final List<ProfitPoint> _profitHistory = [];
   final Map<String, Quote> _quotes = {};
+  final List<BrokerInfo> _brokers = [];
 
   void _seedInitialState() {
     final now = DateTime.now().toUtc();
@@ -377,6 +378,67 @@ class DemoSimulator {
         ),
       );
     }
+
+    _seedBrokers();
+  }
+
+  void _seedBrokers() {
+    _brokers
+      ..clear()
+      ..addAll(const [
+        BrokerInfo(
+          provider: 'binance',
+          displayName: 'Binance',
+          modes: [BrokerMode.binanceTestnet, BrokerMode.binanceLive],
+          supportedMarkets: [MarketType.crypto],
+          configuredTestnet: true,
+          maskedApiKeyTestnet: 'demo****8891',
+          baseUrlTestnet: 'https://testnet.binance.vision',
+          baseUrlLive: 'https://api.binance.com',
+          requiresPassphrase: false,
+          notes:
+              'Spot Testnet, Global ou Binance.US (informe URL Base https://api.binance.us se necessário).',
+        ),
+        BrokerInfo(
+          provider: 'bybit',
+          displayName: 'Bybit',
+          modes: [BrokerMode.bybitTestnet, BrokerMode.bybitLive],
+          supportedMarkets: [MarketType.crypto],
+          baseUrlTestnet: 'https://api-testnet.bybit.com',
+          baseUrlLive: 'https://api.bybit.com',
+          requiresPassphrase: false,
+          notes: 'Bybit V5 Unified Spot (Testnet e Live).',
+        ),
+        BrokerInfo(
+          provider: 'okx',
+          displayName: 'OKX',
+          modes: [BrokerMode.okxDemo, BrokerMode.okxLive],
+          supportedMarkets: [MarketType.crypto],
+          baseUrlTestnet: 'https://www.okx.com',
+          baseUrlLive: 'https://www.okx.com',
+          requiresPassphrase: true,
+          notes: 'OKX V5 Spot exige API Key, Secret e Passphrase (x-simulated-trading no Demo).',
+        ),
+        BrokerInfo(
+          provider: 'kraken',
+          displayName: 'Kraken',
+          modes: [BrokerMode.krakenLive],
+          supportedMarkets: [MarketType.crypto],
+          baseUrlLive: 'https://api.kraken.com',
+          requiresPassphrase: false,
+          notes: 'Kraken Spot opera apenas em modo Live (sem Testnet oficial).',
+        ),
+        BrokerInfo(
+          provider: 'alpaca',
+          displayName: 'Alpaca',
+          modes: [BrokerMode.alpacaPaper, BrokerMode.alpacaLive],
+          supportedMarkets: [MarketType.usStock, MarketType.crypto],
+          baseUrlTestnet: 'https://paper-api.alpaca.markets',
+          baseUrlLive: 'https://api.alpaca.markets',
+          requiresPassphrase: false,
+          notes: 'Ações EUA e Cripto (BTC/USD, ETH/USD) em Paper e Live.',
+        ),
+      ]);
   }
 
   double _computePositionsValue() =>
@@ -1017,6 +1079,109 @@ class DemoSimulator {
       profitFactor: double.parse(profitFactor.toStringAsFixed(2)),
       equityCurve: curve,
       trades: trades.reversed.toList(),
+    );
+  }
+
+  List<BrokerInfo> getBrokers() => List.unmodifiable(_brokers);
+
+  String _maskKey(String key) {
+    final trimmed = key.trim();
+    if (trimmed.length <= 8) return '****';
+    return '${trimmed.substring(0, 4)}****${trimmed.substring(trimmed.length - 4)}';
+  }
+
+  BrokerInfo saveBrokerCredentials(
+    String provider,
+    BrokerCredentialsInput input,
+  ) {
+    final idx = _brokers.indexWhere((b) => b.provider == provider);
+    if (idx < 0) {
+      throw StateError('Corretora desconhecida: $provider');
+    }
+    final current = _brokers[idx];
+    final effectiveTestnet = current.supportsTestnet ? input.isTestnet : false;
+    final masked = _maskKey(input.apiKey);
+    final customUrl =
+        input.baseUrl != null && input.baseUrl!.trim().isNotEmpty
+            ? input.baseUrl!.trim()
+            : null;
+
+    final updated = effectiveTestnet
+        ? current.copyWith(
+            configuredTestnet: true,
+            maskedApiKeyTestnet: masked,
+            baseUrlTestnet: customUrl ?? current.baseUrlTestnet,
+          )
+        : current.copyWith(
+            configuredLive: true,
+            maskedApiKeyLive: masked,
+            baseUrlLive: customUrl ?? current.baseUrlLive,
+          );
+    _brokers[idx] = updated;
+    return updated;
+  }
+
+  BrokerInfo deleteBrokerCredentials(
+    String provider, {
+    bool isTestnet = true,
+  }) {
+    final idx = _brokers.indexWhere((b) => b.provider == provider);
+    if (idx < 0) {
+      throw StateError('Corretora desconhecida: $provider');
+    }
+    final current = _brokers[idx];
+    final effectiveTestnet = current.supportsTestnet ? isTestnet : false;
+    final updated = effectiveTestnet
+        ? current.copyWith(
+            configuredTestnet: false,
+            clearMaskedApiKeyTestnet: true,
+          )
+        : current.copyWith(
+            configuredLive: false,
+            clearMaskedApiKeyLive: true,
+          );
+    _brokers[idx] = updated;
+    return updated;
+  }
+
+  BrokerTestResponse testBrokerConnection(String provider, BrokerMode mode) {
+    final idx = _brokers.indexWhere((b) => b.provider == provider);
+    if (idx < 0) {
+      throw StateError('Corretora desconhecida: $provider');
+    }
+    final info = _brokers[idx];
+    final isConfigured =
+        mode.isLive ? info.configuredLive : info.configuredTestnet;
+    final latency = 28.0 + _rng.nextDouble() * 45.0;
+
+    if (!isConfigured) {
+      return BrokerTestResponse(
+        provider: provider,
+        mode: mode,
+        reachable: true,
+        authenticated: false,
+        latencyMs: double.parse(latency.toStringAsFixed(1)),
+        balanceSummary: const {},
+        geoRestricted: false,
+        message:
+            'Endpoint público ${info.displayName} acessível, mas sem credenciais salvas para ${mode.labelPt} (Demo Offline).',
+      );
+    }
+
+    final balances = provider == 'alpaca'
+        ? const {'USD': 25000.0, 'BTC': 0.08}
+        : const {'USDT': 10000.0, 'BTC': 0.12, 'ETH': 1.5};
+
+    return BrokerTestResponse(
+      provider: provider,
+      mode: mode,
+      reachable: true,
+      authenticated: true,
+      latencyMs: double.parse(latency.toStringAsFixed(1)),
+      balanceSummary: balances,
+      geoRestricted: false,
+      message:
+          '${info.displayName} (${mode.labelPt}) conectada e autenticada com sucesso (Demo Offline).',
     );
   }
 }

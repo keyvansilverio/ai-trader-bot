@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../state/trader_controller.dart';
 import '../theme/terminal_theme.dart';
+import '../widgets/broker_vault_card.dart';
 import '../widgets/status_badges.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -149,7 +150,130 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _onBrokerSelected(BrokerMode next) async {
+    if (next == _broker) return;
+    if (!next.isLive) {
+      setState(() {
+        _broker = next;
+        _liveTradingEnabled = false;
+      });
+      return;
+    }
+
+    final firstConfirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: TerminalColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: TerminalColors.loss, width: 1.5),
+        ),
+        title: Row(
+          children: [
+            const Icon(Icons.warning_amber_rounded, color: TerminalColors.loss),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Selecionar ${next.labelPt}?',
+                style: const TextStyle(color: TerminalColors.textPrimary),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Atenção (1ª Confirmação): o modo ${next.labelPt} executa ordens reais com dinheiro da sua conta na corretora.\n\n'
+          'Para ativar, você também precisará marcar a confirmação de Live Trading e confirmar novamente ao salvar.',
+          style: const TextStyle(
+            color: TerminalColors.textSecondary,
+            fontSize: 13.5,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: TerminalColors.loss,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Prosseguir para Modo LIVE'),
+          ),
+        ],
+      ),
+    );
+
+    if (firstConfirmed == true && mounted) {
+      setState(() {
+        _broker = next;
+      });
+    }
+  }
+
   Future<void> _saveBotConfig() async {
+    if (_broker.isLive) {
+      if (!_liveTradingEnabled) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Marque a caixa de confirmação de conta REAL antes de ativar o modo LIVE.',
+            ),
+            backgroundColor: TerminalColors.loss,
+          ),
+        );
+        return;
+      }
+
+      final secondConfirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: TerminalColors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: TerminalColors.loss, width: 1.5),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.gpp_maybe, color: TerminalColors.loss),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Confirmação Final — Modo LIVE',
+                  style: TextStyle(color: TerminalColors.textPrimary),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            '2ª Confirmação obrigatória: você está prestes a ativar "${_broker.labelPt}" com capital REAL.\n\n'
+            'Certifique-se de que os limites do RiskGuardian e LIVE_TRADING_ENABLED=true estão corretos.',
+            style: const TextStyle(
+              color: TerminalColors.textSecondary,
+              fontSize: 13.5,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: TerminalColors.loss,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text('ATIVAR ${_broker.shortBadge}'),
+            ),
+          ],
+        ),
+      );
+
+      if (secondConfirmed != true || !mounted) return;
+    }
+
     final current = widget.controller.config;
     final updated = current.copyWith(
       broker: _broker,
@@ -243,11 +367,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               broker: _broker,
               liveTradingEnabled: _liveTradingEnabled,
               useLlmAgent: _useLlmAgent,
-              onBrokerChanged: (b) => setState(() => _broker = b),
+              onBrokerChanged: _onBrokerSelected,
               onLiveEnabledChanged: (v) =>
                   setState(() => _liveTradingEnabled = v),
               onUseLlmChanged: (v) => setState(() => _useLlmAgent = v),
             ),
+            const SizedBox(height: 16),
+            BrokerVaultCard(controller: widget.controller),
             const SizedBox(height: 16),
             _RiskSlidersCard(
               stopLossPct: _stopLossPct,
@@ -552,6 +678,7 @@ class _BrokerCard extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<BrokerMode>(
+              key: const Key('broker_mode_dropdown'),
               isExpanded: true,
               initialValue: broker,
               decoration: const InputDecoration(labelText: 'Modo de Execução'),
@@ -559,9 +686,27 @@ class _BrokerCard extends StatelessWidget {
                   .map(
                     (b) => DropdownMenuItem(
                       value: b,
-                      child: Text(
-                        '${b.labelPt} (${b.shortBadge})',
-                        overflow: TextOverflow.ellipsis,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              b.labelPt,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          StatusPill(
+                            label: b.isLive
+                                ? 'LIVE'
+                                : (b.isTestnetOrDemo ? 'TESTNET/DEMO' : 'PAPER'),
+                            color: b.isLive
+                                ? TerminalColors.loss
+                                : (b.isTestnetOrDemo
+                                    ? TerminalColors.warning
+                                    : TerminalColors.accent),
+                            compact: true,
+                          ),
+                        ],
                       ),
                     ),
                   )
@@ -608,14 +753,17 @@ class _BrokerCard extends StatelessWidget {
                         fontSize: 12,
                       ),
                     ),
-                    CheckboxListTile(
-                      value: liveTradingEnabled,
-                      onChanged: (v) => onLiveEnabledChanged(v ?? false),
-                      contentPadding: EdgeInsets.zero,
-                      activeColor: TerminalColors.loss,
-                      title: const Text(
-                        'Confirmo operação em conta REAL (Live Trading)',
-                        style: TextStyle(fontSize: 13),
+                    Material(
+                      type: MaterialType.transparency,
+                      child: CheckboxListTile(
+                        value: liveTradingEnabled,
+                        onChanged: (v) => onLiveEnabledChanged(v ?? false),
+                        contentPadding: EdgeInsets.zero,
+                        activeColor: TerminalColors.loss,
+                        title: const Text(
+                          'Confirmo operação em conta REAL (Live Trading)',
+                          style: TextStyle(fontSize: 13),
+                        ),
                       ),
                     ),
                   ],

@@ -91,6 +91,9 @@ class TraderController extends ChangeNotifier {
   BotConfig _config = const BotConfig();
   BacktestResult? _lastBacktest;
   final List<BotEvent> _eventLog = [];
+  List<BrokerInfo> _brokers = const [];
+  bool _testingBroker = false;
+  BrokerTestResponse? _lastBrokerTestResult;
 
   // Getters
   String get serverUrl => _serverUrl;
@@ -111,6 +114,9 @@ class TraderController extends ChangeNotifier {
   BotConfig get config => _config;
   BacktestResult? get lastBacktest => _lastBacktest;
   List<BotEvent> get eventLog => List.unmodifiable(_eventLog);
+  List<BrokerInfo> get brokers => _brokers;
+  bool get testingBroker => _testingBroker;
+  BrokerTestResponse? get lastBrokerTestResult => _lastBrokerTestResult;
 
   Future<void> initialize() async {
     bool? explicitDemoPref;
@@ -285,6 +291,7 @@ class TraderController extends ChangeNotifier {
       _trades = _demo.getTrades();
       _quotes = _dashboard?.quotes ?? _demo.getQuotes();
       _config = _demo.getConfig();
+      _brokers = _demo.getBrokers();
       _isLoading = false;
       notifyListeners();
       return;
@@ -302,6 +309,11 @@ class TraderController extends ChangeNotifier {
       _trades = results[2] as List<TradeRecord>;
       _config = results[3] as BotConfig;
       _quotes = _dashboard!.quotes;
+      try {
+        _brokers = await _apiClient.getBrokers();
+      } catch (_) {
+        // Ignore if server does not expose /api/brokers yet.
+      }
       _connectionStatus = ConnectionStatus.live;
       _lastError = null;
     } catch (e) {
@@ -451,6 +463,98 @@ class TraderController extends ChangeNotifier {
           'Backtest ${req.symbol} concluído: ${result!.totalReturnPct.toStringAsFixed(2)}%';
     });
     return result;
+  }
+
+  Future<void> loadBrokers({bool silent = false}) async {
+    if (!silent) {
+      _lastError = null;
+      notifyListeners();
+    }
+    try {
+      _brokers = _demoMode ? _demo.getBrokers() : await _apiClient.getBrokers();
+    } catch (e) {
+      if (!silent) {
+        _lastError = formatSafeApiError(e);
+      }
+    } finally {
+      notifyListeners();
+    }
+  }
+
+  Future<BrokerInfo?> saveBrokerCredentials(
+    String provider,
+    BrokerCredentialsInput input,
+  ) async {
+    BrokerInfo? updated;
+    await _runAction(() async {
+      updated = _demoMode
+          ? _demo.saveBrokerCredentials(provider, input)
+          : await _apiClient.saveBrokerCredentials(provider, input);
+      _upsertBrokerInfo(updated!);
+      _lastNotice =
+          'Credenciais de ${updated!.displayName} salvas no cofre AES-256.';
+    });
+    return updated;
+  }
+
+  Future<BrokerInfo?> deleteBrokerCredentials(
+    String provider, {
+    bool isTestnet = true,
+  }) async {
+    BrokerInfo? updated;
+    await _runAction(() async {
+      updated = _demoMode
+          ? _demo.deleteBrokerCredentials(provider, isTestnet: isTestnet)
+          : await _apiClient.deleteBrokerCredentials(
+              provider,
+              isTestnet: isTestnet,
+            );
+      _upsertBrokerInfo(updated!);
+      _lastNotice =
+          'Credenciais de ${updated!.displayName} removidas do cofre.';
+    });
+    return updated;
+  }
+
+  Future<BrokerTestResponse?> testBrokerConnection(
+    String provider,
+    BrokerMode mode,
+  ) async {
+    _testingBroker = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final res = _demoMode
+          ? _demo.testBrokerConnection(provider, mode)
+          : await _apiClient.testBrokerConnection(provider, mode);
+      _lastBrokerTestResult = res;
+      if (!res.geoRestricted) {
+        _lastNotice = res.message;
+      }
+      return res;
+    } catch (e) {
+      _lastError = formatSafeApiError(e);
+      return null;
+    } finally {
+      _testingBroker = false;
+      notifyListeners();
+    }
+  }
+
+  void clearBrokerTestResult() {
+    _lastBrokerTestResult = null;
+    notifyListeners();
+  }
+
+  void _upsertBrokerInfo(BrokerInfo updated) {
+    final next = List<BrokerInfo>.from(_brokers);
+    final idx = next.indexWhere((b) => b.provider == updated.provider);
+    if (idx >= 0) {
+      next[idx] = updated;
+    } else {
+      next.add(updated);
+    }
+    _brokers = next;
   }
 
   Future<void> _runAction(Future<void> Function() action) async {

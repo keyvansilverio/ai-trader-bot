@@ -1,7 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../models/models.dart';
 import '../state/trader_controller.dart';
 import '../theme/terminal_theme.dart';
 import 'status_badges.dart';
@@ -276,7 +275,7 @@ class _TopStatusBar extends StatelessWidget {
     final broker = dash?.broker ?? controller.config.broker;
     final brokerColor = broker.isLive
         ? TerminalColors.loss
-        : (broker == BrokerMode.binanceTestnet
+        : (broker.isTestnetOrDemo
             ? TerminalColors.warning
             : TerminalColors.accent);
 

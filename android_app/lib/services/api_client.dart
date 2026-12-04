@@ -117,6 +117,20 @@ class ApiClient {
     return _decodeResponse(response);
   }
 
+  Future<dynamic> _delete(
+    String path, {
+    Map<String, String>? query,
+    bool authenticated = true,
+  }) async {
+    final response = await _client
+        .delete(
+          _uri(path, query),
+          headers: _headers(authenticated: authenticated),
+        )
+        .timeout(_timeout);
+    return _decodeResponse(response);
+  }
+
   dynamic _decodeResponse(http.Response response) {
     final rawBody = utf8.decode(response.bodyBytes);
     dynamic parsed;
@@ -310,6 +324,50 @@ class ApiClient {
   Future<BacktestResult> runBacktest(BacktestRequest req) async {
     final data = await _post('/api/backtest', body: req.toJson());
     return BacktestResult.fromJson(data as Map<String, dynamic>);
+  }
+
+  Future<List<BrokerInfo>> getBrokers() async {
+    final data = await _get('/api/brokers');
+    return (data as List)
+        .whereType<Map<String, dynamic>>()
+        .map(BrokerInfo.fromJson)
+        .toList();
+  }
+
+  Future<BrokerInfo> saveBrokerCredentials(
+    String provider,
+    BrokerCredentialsInput input,
+  ) async {
+    final encoded = Uri.encodeComponent(provider);
+    final data = await _put(
+      '/api/brokers/$encoded/credentials',
+      body: input.toJson(),
+    );
+    return BrokerInfo.fromJson(data as Map<String, dynamic>);
+  }
+
+  Future<BrokerInfo> deleteBrokerCredentials(
+    String provider, {
+    bool isTestnet = true,
+  }) async {
+    final encoded = Uri.encodeComponent(provider);
+    final data = await _delete(
+      '/api/brokers/$encoded/credentials',
+      query: {'is_testnet': isTestnet ? 'true' : 'false'},
+    );
+    return BrokerInfo.fromJson(data as Map<String, dynamic>);
+  }
+
+  Future<BrokerTestResponse> testBrokerConnection(
+    String provider,
+    BrokerMode mode,
+  ) async {
+    final encoded = Uri.encodeComponent(provider);
+    final data = await _post(
+      '/api/brokers/$encoded/test',
+      body: {'mode': mode.apiValue},
+    );
+    return BrokerTestResponse.fromJson(data as Map<String, dynamic>);
   }
 
   void dispose() {
