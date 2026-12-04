@@ -21,15 +21,17 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.brokers.alpaca import AlpacaBroker  # noqa: E402
 from app.brokers.binance import BinanceBroker  # noqa: E402
 from app.brokers.bybit import BybitBroker  # noqa: E402
 from app.brokers.factory import create_broker  # noqa: E402
+from app.brokers.foxbit import FoxbitBroker, to_foxbit_market  # noqa: E402
 from app.brokers.kraken import KrakenBroker, from_kraken_asset, to_kraken_pair  # noqa: E402
+from app.brokers.mercadobitcoin import MercadoBitcoinBroker, to_mb_symbol  # noqa: E402
+from app.brokers.mt5_bridge_broker import B3Mt5Broker, ToroMt5Broker  # noqa: E402
 from app.brokers.okx import OkxBroker  # noqa: E402
 from app.core.config import Settings  # noqa: E402
 from app.core.crypto_vault import CredentialsVault, mask_api_key  # noqa: E402
-from app.db.database import Database  # noqa: E402
+from app.db.database import Database, normalize_symbol  # noqa: E402
 from app.engine.trading_engine import TradingEngine  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.market.price_fetcher import PriceFetcher  # noqa: E402
@@ -589,84 +591,347 @@ async def test_kraken_hmac_sha512_pair_mapping_and_orders(tmp_path: Path) -> Non
 
 
 # ---------------------------------------------------------------------------
-# 7. Alpaca Crypto + US Stocks
+# 7. B3 Stock (.SA yfinance), Toro/B3 MT5 Bridge, Mercado Bitcoin & Foxbit
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_alpaca_crypto_and_stock_orders_and_test_connection(tmp_path: Path) -> None:
-    settings = _make_settings(tmp_path)
-    seen_payloads: list[dict[str, object]] = []
+async def test_b3_stock_normalization_and_yfinance_sa_suffix(tmp_path: Path) -> None:
+    assert normalize_symbol("petr4.sa", MarketType.B3_STOCK) == "PETR4"
+    assert normalize_symbol("vale3", MarketType.B3_STOCK) == "VALE3"
+
+    seen_symbols: list[str] = []
+
+    def fake_yf_quote(yf_sym: str) -> Quote:
+        seen_symbols.append(yf_sym)
+        return Quote(
+            symbol=yf_sym,
+            market=MarketType.US_STOCK,
+            price=38.75,
+            timestamp=datetime.now(UTC),
+            source="yfinance",
+        )
+
+    def fake_yf_candles(yf_sym: str, timeframe: str, limit: int) -> list[Candle]:
+        seen_symbols.append(yf_sym)
+        return [
+            Candle(
+                symbol=yf_sym,
+                market=MarketType.US_STOCK,
+                timeframe=timeframe,
+                timestamp=datetime.now(UTC),
+                open=38.0,
+                high=39.0,
+                low=37.8,
+                close=38.75,
+                volume=100000.0,
+            )
+        ]
+
+    pf = PriceFetcher(
+        settings=_make_settings(tmp_path),
+        yf_quote_fn=fake_yf_quote,
+        yf_candles_fn=fake_yf_candles,
+    )
+    q = await pf.get_quote("PETR4", MarketType.B3_STOCK)
+    assert q.symbol == "PETR4"
+    assert q.market == MarketType.B3_STOCK
+    assert q.price == pytest.approx(38.75)
+
+    candles = await pf.get_candles("PETR4", MarketType.B3_STOCK, "15m", 10)
+    assert len(candles) == 1
+    assert candles[0].symbol == "PETR4"
+    assert candles[0].market == MarketType.B3_STOCK
+    assert seen_symbols == ["PETR4.SA", "PETR4.SA"]
+    await pf.aclose()
+
+
+@pytest.mark.asyncio
+async def test_toro_and_b3_mt5_bridge_brokers_and_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _make_settings(tmp_path, live_trading_enabled=True)
+
+    # Missing base_url returns clean PT-BR guidance without throwing
+    unconfigured = ToroMt5Broker(
+        settings=settings,
+        mode=BrokerMode.TORO_DEMO,
+        api_key="tok",
+        api_secret="sec",
+        base_url="",
+    )
+    unconfigured_res = await unconfigured.test_connection()
+    assert unconfigured_res.reachable is False
+    assert "Bridge MT5" in unconfigured_res.message
+    await unconfigured.aclose()
+
+    # Test mt5_bridge FastAPI server directly with mocked MetaTrader5
+    repo_root = BACKEND_DIR.parent
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from mt5_bridge import mt5_bridge as mt5_mod  # noqa: E402
+
+    class _FakeAccountInfo:
+        login = 998877
+        server = "Toro-Demo"
+        currency = "BRL"
+        balance = 25000.0
+        equity = 25150.0
+        margin_free = 21000.0
+        trade_mode = 0
+
+    class _FakeTick:
+        ask = 38.55
+        bid = 38.50
+
+    class _FakePos:
+        ticket = 101
+        symbol = "PETR4"
+        type = 0
+        volume = 100.0
+        price_open = 38.0
+        price_current = 38.55
+        profit = 55.0
+        sl = 36.5
+        tp = 42.0
+
+    class _FakeResult:
+        retcode = 10009
+        order = 55501
+        volume = 100.0
+        price = 38.55
+        comment = "done"
+
+    class _FakeMT5:
+        POSITION_TYPE_BUY = 0
+        ORDER_TYPE_BUY = 0
+        ORDER_TYPE_SELL = 1
+        TRADE_ACTION_DEAL = 1
+        ORDER_TIME_GTC = 0
+        ORDER_FILLING_RETURN = 2
+        TRADE_RETCODE_DONE = 10009
+
+        @staticmethod
+        def initialize() -> bool:
+            return True
+
+        @staticmethod
+        def last_error() -> tuple[int, str]:
+            return (0, "ok")
+
+        @staticmethod
+        def account_info() -> _FakeAccountInfo:
+            return _FakeAccountInfo()
+
+        @staticmethod
+        def positions_get(symbol: str | None = None) -> list[_FakePos]:
+            if symbol and symbol != "PETR4":
+                return []
+            return [_FakePos()]
+
+        @staticmethod
+        def symbol_select(symbol: str, enable: bool) -> bool:
+            return symbol == "PETR4" and enable
+
+        @staticmethod
+        def symbol_info_tick(symbol: str) -> _FakeTick:
+            return _FakeTick()
+
+        @staticmethod
+        def order_send(payload: dict[str, object]) -> _FakeResult:
+            return _FakeResult()
+
+    monkeypatch.setenv("MT5_BRIDGE_TOKEN", "bridge-tok-123")
+    monkeypatch.setenv("MT5_BRIDGE_SECRET", "bridge-sec-456")
+    monkeypatch.setattr(mt5_mod, "_mt5_pkg", _FakeMT5())
+
+    bridge_app = mt5_mod.create_bridge_app()
+    bridge_client = TestClient(bridge_app)
+    assert bridge_client.get("/health").status_code == 200
+    assert bridge_client.get("/account").status_code == 401
+    assert (
+        bridge_client.get(
+            "/account",
+            headers={"Authorization": "Bearer bridge-tok-123", "X-MT5-Secret": "wrong"},
+        ).status_code
+        == 403
+    )
+
+    transport = httpx.ASGITransport(app=bridge_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://mt5.local") as async_client:
+        b3_broker = B3Mt5Broker(
+            settings=settings,
+            mode=BrokerMode.B3_MT5_LIVE,
+            client=async_client,
+            api_key="bridge-tok-123",
+            api_secret="bridge-sec-456",
+            base_url="http://mt5.local",
+        )
+        conn = await b3_broker.test_connection()
+        assert conn.reachable is True
+        assert conn.authenticated is True
+        assert conn.balance_summary["BRL"] == pytest.approx(25000.0)
+
+        trade, pos = await b3_broker.execute_order(
+            "PETR4", MarketType.B3_STOCK, OrderSide.BUY, quantity=100.0
+        )
+        assert trade.order_id == "55501"
+        assert pos is not None and pos.symbol == "PETR4"
+
+        closed = await b3_broker.close_position("PETR4")
+        assert closed is not None and closed.order_id == "55501"
+
+
+@pytest.mark.asyncio
+async def test_mercadobitcoin_v4_auth_orders_and_waf_403(tmp_path: Path) -> None:
+    assert to_mb_symbol("BTC/USDT") == "BTC-BRL"
+    assert to_mb_symbol("ETH/BRL") == "ETH-BRL"
+
+    settings = _make_settings(tmp_path, live_trading_enabled=True)
+    db = Database(db_path=settings.database_path)
+    db.init_schema()
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST" and request.url.path == "/v2/orders":
+        assert request.url.host == "api.mercadobitcoin.net"
+        if request.url.path == "/api/v4/symbols":
+            return httpx.Response(200, json={"symbol": ["BTC-BRL"]})
+        if request.method == "POST" and request.url.path == "/api/v4/authorize":
             body = json.loads(request.content.decode("utf-8"))
-            seen_payloads.append(body)
+            assert body == {"login": "mb-login", "password": "mb-password"}
             return httpx.Response(
                 200,
-                json={
-                    "id": f"alp_{len(seen_payloads)}",
-                    "filled_qty": body.get("qty", "0.02"),
-                    "filled_avg_price": "95000.0" if body["symbol"] == "BTC/USD" else "240.0",
-                },
+                json={"access_token": "mb_jwt_tok", "expiration": int(time.time()) + 3600},
             )
-        if request.method == "GET" and request.url.path == "/v2/account":
+        assert request.headers.get("Authorization") == "Bearer mb_jwt_tok"
+        if request.method == "GET" and request.url.path == "/api/v4/accounts":
+            return httpx.Response(200, json=[{"id": "acc_mb_1", "currency": "BRL"}])
+        if request.method == "GET" and request.url.path == "/api/v4/accounts/acc_mb_1/balances":
             return httpx.Response(
-                200, json={"cash": "50000.0", "equity": "52000.0", "buying_power": "100000.0"}
+                200,
+                json=[
+                    {"symbol": "BRL", "available": "15000.0", "total": "15000.0"},
+                    {"symbol": "BTC", "available": "0.02", "total": "0.02"},
+                ],
             )
-        if request.method == "DELETE" and request.url.path == "/v2/positions/BTCUSD":
-            return httpx.Response(
-                200, json={"id": "close_1", "filled_qty": "0.02", "filled_avg_price": "96000.0"}
-            )
+        if request.method == "POST" and request.url.path == "/api/v4/accounts/acc_mb_1/BTC-BRL/orders":
+            return httpx.Response(200, json={"orderId": "mb_ord_77"})
         return httpx.Response(404)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    broker = AlpacaBroker(
+    pf = _StubPF({"BTC/USDT": 550000.0})
+    broker = MercadoBitcoinBroker(
         settings=settings,
-        mode=BrokerMode.ALPACA_PAPER,
+        mode=BrokerMode.MERCADOBITCOIN_LIVE,
+        price_fetcher=pf,  # type: ignore[arg-type]
         client=client,
-        api_key="alp-key",
-        api_secret="alp-sec",
+        db=db,
+        api_key="mb-login",
+        api_secret="mb-password",
     )
-    assert broker.supported_markets == frozenset({MarketType.US_STOCK, MarketType.CRYPTO})
-
-    t_crypto, _ = await broker.execute_order(
+    trade, pos = await broker.execute_order(
         "BTC/USDT", MarketType.CRYPTO, OrderSide.BUY, quantity=0.02
     )
-    assert seen_payloads[-1]["symbol"] == "BTC/USD"
-    assert seen_payloads[-1]["time_in_force"] == "gtc"
-    assert t_crypto.market == MarketType.CRYPTO
-
-    t_stock, _ = await broker.execute_order(
-        "AAPL", MarketType.US_STOCK, OrderSide.BUY, quantity=5.0
-    )
-    assert seen_payloads[-1]["symbol"] == "AAPL"
-    assert seen_payloads[-1]["time_in_force"] == "day"
-    assert t_stock.market == MarketType.US_STOCK
-
-    closed = await broker.close_position("BTC/USDT", market=MarketType.CRYPTO)
-    assert closed is not None and closed.order_id == "close_1"
+    assert trade.order_id == "mb_ord_77"
+    assert pos is not None and pos.quantity == pytest.approx(0.02)
 
     test_res = await broker.test_connection()
     assert test_res.reachable is True
     assert test_res.authenticated is True
-    assert test_res.balance_summary["EQUITY"] == pytest.approx(52000.0)
+    assert test_res.balance_summary["BRL"] == pytest.approx(15000.0)
     await client.aclose()
+
+    waf_client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(403)))
+    waf_broker = MercadoBitcoinBroker(
+        settings=settings,
+        mode=BrokerMode.MERCADOBITCOIN_LIVE,
+        client=waf_client,
+        api_key="mb-login",
+        api_secret="mb-password",
+    )
+    waf_res = await waf_broker.test_connection()
+    assert waf_res.geo_restricted is True
+    await waf_client.aclose()
+    db.close()
+
+
+@pytest.mark.asyncio
+async def test_foxbit_v3_hmac_signing_and_orders(tmp_path: Path) -> None:
+    assert to_foxbit_market("BTC/USDT") == "btcbrl"
+    assert to_foxbit_market("USDT/BRL") == "usdtbrl"
+
+    settings = _make_settings(tmp_path, live_trading_enabled=True)
+    db = Database(db_path=settings.database_path)
+    db.init_schema()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "api.foxbit.com.br"
+        if request.url.path == "/rest/v3/system/time":
+            return httpx.Response(200, json={"timestamp": "2026-12-04T22:00:00Z"})
+
+        ts = request.headers["X-FB-ACCESS-TIMESTAMP"]
+        assert request.headers["X-FB-ACCESS-KEY"] == "fb-key"
+        body_str = request.content.decode("utf-8") if request.method == "POST" else ""
+        full_path = request.url.raw_path.decode("utf-8")
+        prehash = f"{ts}{request.method}{full_path}{body_str}"
+        expected_sig = hmac.new(
+            b"fb-secret", prehash.encode(), hashlib.sha256
+        ).hexdigest()
+        assert request.headers["X-FB-ACCESS-SIGNATURE"] == expected_sig
+
+        if request.url.path == "/rest/v3/orders":
+            body = json.loads(body_str)
+            assert body["market_symbol"] == "btcbrl"
+            return httpx.Response(200, json={"id": 8881, "sn": "FB-SN-1"})
+        if request.url.path == "/rest/v3/me/accounts":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"currency_symbol": "brl", "balance": "9200.0"},
+                        {"currency_symbol": "btc", "balance": "0.01"},
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    pf = _StubPF({"BTC/USDT": 550000.0})
+    broker = FoxbitBroker(
+        settings=settings,
+        mode=BrokerMode.FOXBIT_LIVE,
+        price_fetcher=pf,  # type: ignore[arg-type]
+        client=client,
+        db=db,
+        api_key="fb-key",
+        api_secret="fb-secret",
+    )
+    trade, pos = await broker.execute_order(
+        "BTC/USDT", MarketType.CRYPTO, OrderSide.BUY, quantity=0.01
+    )
+    assert trade.order_id == "8881"
+    assert pos is not None and pos.quantity == pytest.approx(0.01)
+
+    test_res = await broker.test_connection()
+    assert test_res.reachable is True
+    assert test_res.authenticated is True
+    assert test_res.balance_summary["BRL"] == pytest.approx(9200.0)
+    await client.aclose()
+    db.close()
 
 
 # ---------------------------------------------------------------------------
-# 8. TradingEngine: Market Filtering & Double Lock on All 5 Live Modes
+# 8. TradingEngine: Market Filtering & Double Lock on All 8 Live Modes
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_engine_market_filtering_and_double_lock_all_5_live_modes(tmp_path: Path) -> None:
+async def test_engine_market_filtering_and_double_lock_all_8_live_modes(tmp_path: Path) -> None:
     settings = _make_settings(tmp_path, live_trading_enabled=False)
     db = Database(db_path=settings.database_path)
     db.init_schema()
 
-    # Check factory + engine double lock on all 5 LIVE_BROKER_MODES
-    assert len(LIVE_BROKER_MODES) == 5
+    # Check factory + engine double lock on all 8 LIVE_BROKER_MODES
+    assert len(LIVE_BROKER_MODES) == 8
     for live_mode in LIVE_BROKER_MODES:
         with pytest.raises(PermissionError):
             create_broker(live_mode, db, None, settings)
@@ -766,12 +1031,21 @@ def test_brokers_rest_endpoints_vault_reload_and_security(
         # Unauthenticated rejected
         assert client.get("/api/brokers").status_code == 401
 
-        # GET /api/brokers lists all 5 providers
+        # GET /api/brokers lists all 8 providers in Brazil-first order
         res = client.get("/api/brokers", headers=headers)
         assert res.status_code == 200
         assert res.headers.get("Cache-Control") == "no-store"
         providers = [item["provider"] for item in res.json()]
-        assert providers == ["binance", "bybit", "okx", "kraken", "alpaca"]
+        assert providers == [
+            "toro",
+            "b3_mt5",
+            "mercadobitcoin",
+            "foxbit",
+            "binance",
+            "okx",
+            "bybit",
+            "kraken",
+        ]
 
         # OKX requires passphrase
         bad_okx = client.put(
@@ -805,8 +1079,17 @@ def test_brokers_rest_endpoints_vault_reload_and_security(
         cfg["broker"] = "binance_testnet"
         assert client.put("/api/config", headers=headers, json=cfg).status_code == 200
 
-        # Double live-safety lock on all 5 live modes via PUT /api/config
-        for live_mode in ("binance_live", "bybit_live", "okx_live", "kraken_live", "alpaca_live"):
+        # Double live-safety lock on all 8 live modes via PUT /api/config
+        for live_mode in (
+            "toro_live",
+            "b3_mt5_live",
+            "mercadobitcoin_live",
+            "foxbit_live",
+            "binance_live",
+            "bybit_live",
+            "okx_live",
+            "kraken_live",
+        ):
             live_cfg = dict(cfg)
             live_cfg["broker"] = live_mode
             live_cfg["live_trading_enabled"] = True

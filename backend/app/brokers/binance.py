@@ -39,7 +39,7 @@ _QUOTE_ASSETS = {"USDT", "USDC", "BUSD", "FDUSD", "USD"}
 _GEO_BLOCK_MSG = (
     "Binance retornou HTTP 451/403 (restrição geográfica): IPs dos EUA (ex.: OCI US-East) "
     "são bloqueados pela Binance Global. Use o backend local no Brasil, configure "
-    "https://api.binance.us na URL base ou utilize OKX/Kraken/Alpaca."
+    "https://api.binance.us na URL base ou utilize OKX/Kraken/Mercado Bitcoin/Foxbit."
 )
 
 

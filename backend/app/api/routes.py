@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Optional
 
 import anyio
@@ -74,15 +75,21 @@ def normalize_symbol(symbol: str, market: Optional[MarketType] = None) -> str:
     return normalized
 
 
+_B3_TICKER_RE = re.compile(r"^[A-Z]{4}(?:3|4|5|6|11)$")
+
+
 def _infer_market(symbol: str, config: BotConfig, explicit_market: Optional[MarketType]) -> MarketType:
     """Resolve MarketType from explicit filter, active watchlist, or symbol format."""
     if explicit_market is not None:
         return explicit_market
+    cleaned = symbol.strip().upper()
     for item in config.watchlist:
-        if item.symbol.upper() == symbol.upper():
+        if item.symbol.upper() == cleaned.removesuffix(".SA"):
             return item.market
-    if "/" in symbol:
+    if "/" in cleaned:
         return MarketType.CRYPTO
+    if cleaned.endswith(".SA") or _B3_TICKER_RE.match(cleaned):
+        return MarketType.B3_STOCK
     return MarketType.US_STOCK
 
 
@@ -353,9 +360,58 @@ async def reset_paper_portfolio(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
-_BROKER_PROVIDERS: tuple[str, ...] = ("binance", "bybit", "okx", "kraken", "alpaca")
+_BROKER_PROVIDERS: tuple[str, ...] = (
+    "toro",
+    "b3_mt5",
+    "mercadobitcoin",
+    "foxbit",
+    "binance",
+    "okx",
+    "bybit",
+    "kraken",
+)
+
+_LIVE_ONLY_PROVIDERS: frozenset[str] = frozenset({"mercadobitcoin", "foxbit", "kraken"})
 
 _PROVIDER_SPECS: dict[str, dict[str, object]] = {
+    "toro": {
+        "display_name": "Toro Investimentos (MT5)",
+        "modes": [BrokerMode.TORO_DEMO, BrokerMode.TORO_LIVE],
+        "supported_markets": [MarketType.B3_STOCK],
+        "requires_passphrase": False,
+        "has_testnet": True,
+        "notes": (
+            "Corretagem zero na B3 via MetaTrader 5 Bridge (Windows/VPS). "
+            "Informe Bridge Token, Bridge Secret e URL do servidor mt5_bridge.py."
+        ),
+    },
+    "b3_mt5": {
+        "display_name": "B3 MT5 (Clear / Rico / XP / Genial)",
+        "modes": [BrokerMode.B3_MT5_DEMO, BrokerMode.B3_MT5_LIVE],
+        "supported_markets": [MarketType.B3_STOCK],
+        "requires_passphrase": False,
+        "has_testnet": True,
+        "notes": (
+            "Corretoras brasileiras gratuitas na B3 via MetaTrader 5 Bridge. "
+            "Compatível com Clear, Rico, XP e Genial."
+        ),
+    },
+    "mercadobitcoin": {
+        "display_name": "Mercado Bitcoin (API v4)",
+        "modes": [BrokerMode.MERCADOBITCOIN_LIVE],
+        "supported_markets": [MarketType.CRYPTO],
+        "requires_passphrase": False,
+        "has_testnet": False,
+        "notes": "Exchange brasileira (BRL). Apenas modo Live usando Login e Password da API v4.",
+    },
+    "foxbit": {
+        "display_name": "Foxbit (API v3)",
+        "modes": [BrokerMode.FOXBIT_LIVE],
+        "supported_markets": [MarketType.CRYPTO],
+        "requires_passphrase": False,
+        "has_testnet": False,
+        "notes": "Exchange brasileira (BRL). Apenas modo Live usando API Key e Secret v3.",
+    },
     "binance": {
         "display_name": "Binance Spot",
         "modes": [BrokerMode.BINANCE_TESTNET, BrokerMode.BINANCE_LIVE],
@@ -368,14 +424,6 @@ _PROVIDER_SPECS: dict[str, dict[str, object]] = {
             "ou use backend local no Brasil."
         ),
     },
-    "bybit": {
-        "display_name": "Bybit V5 Unified",
-        "modes": [BrokerMode.BYBIT_TESTNET, BrokerMode.BYBIT_LIVE],
-        "supported_markets": [MarketType.CRYPTO],
-        "requires_passphrase": False,
-        "has_testnet": True,
-        "notes": "Suporta Bybit V5 Unified Spot Testnet e Live (IPs dos EUA podem receber HTTP 403).",
-    },
     "okx": {
         "display_name": "OKX V5",
         "modes": [BrokerMode.OKX_DEMO, BrokerMode.OKX_LIVE],
@@ -383,6 +431,14 @@ _PROVIDER_SPECS: dict[str, dict[str, object]] = {
         "requires_passphrase": True,
         "has_testnet": True,
         "notes": "Suporta Conta Demo (x-simulated-trading) e Live. Requer API Key, Secret e Passphrase.",
+    },
+    "bybit": {
+        "display_name": "Bybit V5 Unified",
+        "modes": [BrokerMode.BYBIT_TESTNET, BrokerMode.BYBIT_LIVE],
+        "supported_markets": [MarketType.CRYPTO],
+        "requires_passphrase": False,
+        "has_testnet": True,
+        "notes": "Suporta Bybit V5 Unified Spot Testnet e Live (IPs dos EUA podem receber HTTP 403).",
     },
     "kraken": {
         "display_name": "Kraken Spot",
@@ -392,22 +448,15 @@ _PROVIDER_SPECS: dict[str, dict[str, object]] = {
         "has_testnet": False,
         "notes": "Apenas modo Live (Kraken Spot). Requer API Secret em Base64.",
     },
-    "alpaca": {
-        "display_name": "Alpaca Markets",
-        "modes": [BrokerMode.ALPACA_PAPER, BrokerMode.ALPACA_LIVE],
-        "supported_markets": [MarketType.US_STOCK, MarketType.CRYPTO],
-        "requires_passphrase": False,
-        "has_testnet": True,
-        "notes": "Suporta Ações dos EUA (day) e Cripto USD (gtc) em Paper e Live.",
-    },
 }
 
 _TESTNET_MODES: frozenset[BrokerMode] = frozenset(
     {
+        BrokerMode.TORO_DEMO,
+        BrokerMode.B3_MT5_DEMO,
         BrokerMode.BINANCE_TESTNET,
         BrokerMode.BYBIT_TESTNET,
         BrokerMode.OKX_DEMO,
-        BrokerMode.ALPACA_PAPER,
     }
 )
 
@@ -427,6 +476,24 @@ def _env_slot_status(
 ) -> tuple[bool, Optional[str], Optional[str]]:
     """Return `(configured, masked_key, base_url)` from `.env` fallback when vault has no entry."""
     s = container.settings
+    if provider == "toro":
+        url_val = s.toro_bridge_url.strip().rstrip("/") or None
+        if s.toro_bridge_token and s.toro_bridge_secret:
+            return True, mask_api_key(s.toro_bridge_token), url_val
+        return False, None, url_val
+    if provider == "b3_mt5":
+        url_val = s.b3_mt5_bridge_url.strip().rstrip("/") or None
+        if s.b3_mt5_bridge_token and s.b3_mt5_bridge_secret:
+            return True, mask_api_key(s.b3_mt5_bridge_token), url_val
+        return False, None, url_val
+    if provider == "mercadobitcoin":
+        if not is_testnet and s.mercadobitcoin_api_login and s.mercadobitcoin_api_password:
+            return True, mask_api_key(s.mercadobitcoin_api_login), None
+        return False, None, None
+    if provider == "foxbit":
+        if not is_testnet and s.foxbit_api_key and s.foxbit_api_secret:
+            return True, mask_api_key(s.foxbit_api_key), None
+        return False, None, None
     if provider == "binance":
         base_url_val = (
             s.binance_base_url.strip().rstrip("/") or None
@@ -447,10 +514,6 @@ def _env_slot_status(
     if provider == "kraken":
         if not is_testnet and s.kraken_api_key and s.kraken_api_secret:
             return True, mask_api_key(s.kraken_api_key), None
-        return False, None, None
-    if provider == "alpaca":
-        if bool(s.alpaca_paper) == is_testnet and s.alpaca_api_key and s.alpaca_api_secret:
-            return True, mask_api_key(s.alpaca_api_key), None
         return False, None, None
     return False, None, None
 
@@ -528,7 +591,7 @@ async def save_broker_credentials(
             )
         clean_url = candidate
 
-    effective_is_testnet = False if prov == "kraken" else bool(body.is_testnet)
+    effective_is_testnet = False if prov in _LIVE_ONLY_PROVIDERS else bool(body.is_testnet)
     vault = CredentialsVault(settings=container.settings)
     encrypted = vault.encrypt_payload(
         {
@@ -558,7 +621,7 @@ async def delete_broker_credentials(
 ) -> BrokerInfo:
     """Remove stored encrypted credentials for a broker provider/environment."""
     prov = _validate_provider(provider)
-    effective_is_testnet = False if prov == "kraken" else bool(is_testnet)
+    effective_is_testnet = False if prov in _LIVE_ONLY_PROVIDERS else bool(is_testnet)
     container.db.delete_broker_credentials(prov, effective_is_testnet)
     try:
         await container.engine.reload_broker()

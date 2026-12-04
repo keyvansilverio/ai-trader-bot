@@ -39,7 +39,7 @@ _BYBIT_LIVE_URL = "https://api.bybit.com"
 _QUOTE_ASSETS = {"USDT", "USDC", "USD"}
 _GEO_BLOCK_MSG = (
     "Bybit retornou HTTP 403/451 (restrição geográfica): IPs dos EUA são bloqueados pela Bybit. "
-    "Use o backend local no Brasil ou utilize OKX/Kraken/Alpaca."
+    "Use o backend local no Brasil ou utilize OKX/Kraken/Mercado Bitcoin/Foxbit."
 )
 
 

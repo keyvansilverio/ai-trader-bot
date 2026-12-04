@@ -18,9 +18,9 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.brokers.alpaca import AlpacaBroker
 from app.brokers.binance import BinanceBroker
 from app.brokers.factory import create_broker
+from app.brokers.mt5_bridge_broker import B3Mt5Broker, ToroMt5Broker
 from app.brokers.paper import PaperBroker
 from app.core.config import DEFAULT_WATCHLIST, Settings, default_bot_config
 from app.core.fees import apply_slippage, calculate_fee
@@ -55,8 +55,9 @@ def _make_settings(tmp_path: Path, **overrides) -> Settings:
         "live_trading_enabled": False,
         "binance_api_key": "test-b-key",
         "binance_api_secret": "test-b-secret",
-        "alpaca_api_key": "test-a-key",
-        "alpaca_api_secret": "test-a-secret",
+        "toro_bridge_url": "http://127.0.0.1:8090",
+        "toro_bridge_token": "test-toro-tok",
+        "toro_bridge_secret": "test-toro-sec",
         "alpha_vantage_api_key": "test-av-key",
     }
     defaults.update(overrides)
@@ -75,13 +76,17 @@ def test_settings_and_default_watchlist(tmp_path: Path) -> None:
     assert ("BTC/USDT", MarketType.CRYPTO) in symbols
     assert ("ETH/USDT", MarketType.CRYPTO) in symbols
     assert ("SOL/USDT", MarketType.CRYPTO) in symbols
+    assert ("PETR4", MarketType.B3_STOCK) in symbols
+    assert ("VALE3", MarketType.B3_STOCK) in symbols
+    assert ("ITUB4", MarketType.B3_STOCK) in symbols
+    assert ("BOVA11", MarketType.B3_STOCK) in symbols
     assert ("AAPL", MarketType.US_STOCK) in symbols
     assert ("NVDA", MarketType.US_STOCK) in symbols
     assert ("MSFT", MarketType.US_STOCK) in symbols
     assert ("SPY", MarketType.US_STOCK) in symbols
     assert cfg.broker == BrokerMode.PAPER
     assert cfg.live_trading_enabled is False
-    assert len(cfg.watchlist) == 7
+    assert len(cfg.watchlist) == 11
 
 
 def test_fees_and_slippage_math() -> None:
@@ -614,7 +619,7 @@ async def test_paper_broker_lifecycle_pnl_and_drawdown(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Live-mode Safety Locks & Binance / Alpaca Adapters
+# Live-mode Safety Locks & Binance / Toro MT5 Adapters
 # ---------------------------------------------------------------------------
 
 
@@ -630,30 +635,33 @@ async def test_live_mode_safety_locks_and_factory(tmp_path: Path) -> None:
         create_broker(BrokerMode.BINANCE_TESTNET, db, pf, settings), BinanceBroker
     )
     assert isinstance(
-        create_broker(BrokerMode.ALPACA_PAPER, db, pf, settings), AlpacaBroker
+        create_broker(BrokerMode.TORO_DEMO, db, pf, settings), ToroMt5Broker
+    )
+    assert isinstance(
+        create_broker(BrokerMode.B3_MT5_DEMO, db, pf, settings), B3Mt5Broker
     )
 
     with pytest.raises(PermissionError):
         create_broker(BrokerMode.BINANCE_LIVE, db, pf, settings)
     with pytest.raises(PermissionError):
-        create_broker(BrokerMode.ALPACA_LIVE, db, pf, settings)
+        create_broker(BrokerMode.TORO_LIVE, db, pf, settings)
     with pytest.raises(PermissionError):
         BinanceBroker(settings=settings, mode=BrokerMode.BINANCE_LIVE)
     with pytest.raises(PermissionError):
-        AlpacaBroker(settings=settings, mode=BrokerMode.ALPACA_LIVE)
+        ToroMt5Broker(settings=settings, mode=BrokerMode.TORO_LIVE)
 
     # Also verify runtime mutation guard if settings flipped after init
     enabled_settings = _make_settings(tmp_path, live_trading_enabled=True)
     b_live = BinanceBroker(settings=enabled_settings, mode=BrokerMode.BINANCE_LIVE)
-    a_live = AlpacaBroker(settings=enabled_settings, mode=BrokerMode.ALPACA_LIVE)
+    t_live = ToroMt5Broker(settings=enabled_settings, mode=BrokerMode.TORO_LIVE)
     enabled_settings.live_trading_enabled = False
     with pytest.raises(PermissionError):
         await b_live.execute_order("BTC/USDT", MarketType.CRYPTO, OrderSide.BUY, quantity=0.1)
     with pytest.raises(PermissionError):
-        await a_live.execute_order("AAPL", MarketType.US_STOCK, OrderSide.BUY, quantity=1.0)
+        await t_live.execute_order("PETR4", MarketType.B3_STOCK, OrderSide.BUY, quantity=100.0)
 
     await b_live.aclose()
-    await a_live.aclose()
+    await t_live.aclose()
     await pf.aclose()
     db.close()
 
@@ -751,79 +759,68 @@ async def test_binance_testnet_hmac_signing_and_order(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_alpaca_paper_adapter(tmp_path: Path) -> None:
+async def test_toro_mt5_demo_adapter(tmp_path: Path) -> None:
     settings = _make_settings(
         tmp_path,
-        alpaca_api_key="alpaca_key",
-        alpaca_api_secret="alpaca_secret",
+        toro_bridge_url="http://127.0.0.1:8090",
+        toro_bridge_token="toro_key",
+        toro_bridge_secret="toro_secret",
     )
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers.get("APCA-API-KEY-ID") == "alpaca_key"
-        assert request.headers.get("APCA-API-SECRET-KEY") == "alpaca_secret"
-        assert request.url.host == "paper-api.alpaca.markets"
+        assert request.headers.get("Authorization") == "Bearer toro_key"
+        assert request.headers.get("X-MT5-Secret") == "toro_secret"
 
-        if request.method == "POST" and request.url.path == "/v2/orders":
+        if request.method == "POST" and request.url.path == "/order":
             return httpx.Response(
                 200,
-                json={
-                    "id": "alp_ord_1",
-                    "filled_qty": "10",
-                    "filled_avg_price": "240.0",
-                },
+                json={"order_id": "mt5_ord_1", "symbol": "PETR4", "filled_qty": 100, "price": 38.5},
             )
-        if request.method == "GET" and request.url.path == "/v2/positions":
+        if request.method == "GET" and request.url.path == "/positions":
             return httpx.Response(
                 200,
                 json=[
                     {
-                        "symbol": "AAPL",
-                        "qty": "10",
-                        "avg_entry_price": "240.0",
-                        "current_price": "245.0",
-                        "market_value": "2450.0",
-                        "cost_basis": "2400.0",
-                        "unrealized_pl": "50.0",
-                        "unrealized_plpc": "0.020833",
+                        "symbol": "PETR4",
+                        "side": "buy",
+                        "quantity": 100,
+                        "avg_entry_price": 38.5,
+                        "current_price": 39.2,
+                        "unrealized_pnl": 70.0,
                     }
                 ],
             )
-        if request.method == "DELETE" and request.url.path == "/v2/positions/MSFT":
+        if request.method == "DELETE" and request.url.path == "/positions/VALE3":
             return httpx.Response(404)
-        if request.method == "GET" and request.url.path == "/v2/account":
+        if request.method == "GET" and request.url.path == "/account":
             return httpx.Response(
                 200,
-                json={
-                    "cash": "97600.0",
-                    "equity": "100050.0",
-                    "last_equity": "100000.0",
-                    "long_market_value": "2450.0",
-                },
+                json={"balance": 50000.0, "equity": 50070.0, "free_margin": 46150.0, "currency": "BRL"},
             )
         return httpx.Response(404)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    broker = AlpacaBroker(
+    broker = ToroMt5Broker(
         settings=settings,
-        mode=BrokerMode.ALPACA_PAPER,
+        mode=BrokerMode.TORO_DEMO,
         client=client,
     )
 
     trade, _ = await broker.execute_order(
-        symbol="AAPL",
-        market=MarketType.US_STOCK,
+        symbol="PETR4",
+        market=MarketType.B3_STOCK,
         side=OrderSide.BUY,
-        quantity=10.0,
+        quantity=100.0,
     )
-    assert trade.order_id == "alp_ord_1"
-    assert trade.price == pytest.approx(240.0)
+    assert trade.order_id == "mt5_ord_1"
+    assert trade.price == pytest.approx(38.5)
 
     positions = await broker.get_positions()
     assert len(positions) == 1
-    assert positions[0].symbol == "AAPL"
-    assert positions[0].unrealized_pnl == pytest.approx(50.0)
+    assert positions[0].symbol == "PETR4"
+    assert positions[0].unrealized_pnl == pytest.approx(70.0)
 
-    assert await broker.close_position("MSFT") is None
+    assert await broker.close_position("VALE3") is None
     summary = await broker.get_account_summary()
-    assert summary["total_equity"] == pytest.approx(100050.0)
+    assert summary["total_equity"] == pytest.approx(50070.0)
     await client.aclose()

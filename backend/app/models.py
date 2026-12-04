@@ -18,6 +18,7 @@ class MarketType(str, Enum):
     """Supported asset market classifications."""
 
     CRYPTO = "crypto"
+    B3_STOCK = "b3_stock"
     US_STOCK = "us_stock"
 
 
@@ -40,24 +41,31 @@ class BrokerMode(str, Enum):
     """Execution broker / environment mode."""
 
     PAPER = "paper"
+    TORO_DEMO = "toro_demo"
+    TORO_LIVE = "toro_live"
+    B3_MT5_DEMO = "b3_mt5_demo"
+    B3_MT5_LIVE = "b3_mt5_live"
+    MERCADOBITCOIN_LIVE = "mercadobitcoin_live"
+    FOXBIT_LIVE = "foxbit_live"
     BINANCE_TESTNET = "binance_testnet"
     BINANCE_LIVE = "binance_live"
-    BYBIT_TESTNET = "bybit_testnet"
-    BYBIT_LIVE = "bybit_live"
     OKX_DEMO = "okx_demo"
     OKX_LIVE = "okx_live"
+    BYBIT_TESTNET = "bybit_testnet"
+    BYBIT_LIVE = "bybit_live"
     KRAKEN_LIVE = "kraken_live"
-    ALPACA_PAPER = "alpaca_paper"
-    ALPACA_LIVE = "alpaca_live"
 
 
 LIVE_BROKER_MODES: frozenset[BrokerMode] = frozenset(
     {
+        BrokerMode.TORO_LIVE,
+        BrokerMode.B3_MT5_LIVE,
+        BrokerMode.MERCADOBITCOIN_LIVE,
+        BrokerMode.FOXBIT_LIVE,
         BrokerMode.BINANCE_LIVE,
         BrokerMode.BYBIT_LIVE,
         BrokerMode.OKX_LIVE,
         BrokerMode.KRAKEN_LIVE,
-        BrokerMode.ALPACA_LIVE,
     }
 )
 

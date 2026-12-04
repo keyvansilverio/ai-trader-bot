@@ -440,7 +440,7 @@ def test_config_get_and_put_live_safety_lock(tmp_path: Path) -> None:
 
         # Even with payload live_trading_enabled=True, server env LIVE_TRADING_ENABLED=false -> 403
         live_attempt_2 = cfg.model_copy(
-            update={"broker": BrokerMode.ALPACA_LIVE, "live_trading_enabled": True}
+            update={"broker": BrokerMode.TORO_LIVE, "live_trading_enabled": True}
         )
         r2 = client.put("/api/config", json=live_attempt_2.model_dump(mode="json"))
         assert r2.status_code == 403
@@ -496,7 +496,7 @@ def test_websocket_live_handshake_ping_heartbeat_and_events(
             tick_resp = client.post("/api/bot/tick")
             assert tick_resp.status_code == 200
             seen_types: list[str] = []
-            for _ in range(25):
+            for _ in range(60):
                 ev = ws.receive_json()
                 seen_types.append(ev["event_type"])
                 if ev["event_type"] == "tick_completed":

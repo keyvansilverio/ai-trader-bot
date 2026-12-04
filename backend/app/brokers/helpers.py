@@ -38,6 +38,34 @@ def resolve_broker_credentials(
             except Exception as exc:
                 logger.warning("Failed to decrypt vault credentials for %s: %s", prov, exc)
 
+    if prov == "toro":
+        return (
+            settings.toro_bridge_token.strip(),
+            settings.toro_bridge_secret.strip(),
+            None,
+            settings.toro_bridge_url.strip().rstrip("/") or None,
+        )
+    if prov == "b3_mt5":
+        return (
+            settings.b3_mt5_bridge_token.strip(),
+            settings.b3_mt5_bridge_secret.strip(),
+            None,
+            settings.b3_mt5_bridge_url.strip().rstrip("/") or None,
+        )
+    if prov == "mercadobitcoin":
+        return (
+            settings.mercadobitcoin_api_login.strip(),
+            settings.mercadobitcoin_api_password.strip(),
+            None,
+            None,
+        )
+    if prov == "foxbit":
+        return (
+            settings.foxbit_api_key.strip(),
+            settings.foxbit_api_secret.strip(),
+            None,
+            None,
+        )
     if prov == "binance":
         return (
             settings.binance_api_key.strip(),
@@ -63,13 +91,6 @@ def resolve_broker_credentials(
         return (
             settings.kraken_api_key.strip(),
             settings.kraken_api_secret.strip(),
-            None,
-            None,
-        )
-    if prov == "alpaca":
-        return (
-            settings.alpaca_api_key.strip(),
-            settings.alpaca_api_secret.strip(),
             None,
             None,
         )

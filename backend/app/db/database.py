@@ -77,6 +77,9 @@ def normalize_symbol(symbol: str, market: MarketType | str | None = None) -> str
             if cleaned.endswith(quote) and len(cleaned) > len(quote):
                 return f"{cleaned[:-len(quote)]}/{quote}"
 
+    if market_val == MarketType.B3_STOCK.value and cleaned.endswith(".SA"):
+        return cleaned[:-3]
+
     return cleaned
 
 

@@ -16,7 +16,7 @@ from app.models import (
 
 
 class BrokerAdapter(ABC):
-    """Unified async interface implemented by Paper, Binance, Bybit, OKX, Kraken, and Alpaca brokers."""
+    """Unified async interface implemented by Paper, Toro/B3 MT5, BR crypto, and global brokers."""
 
     @property
     @abstractmethod

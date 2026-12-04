@@ -303,7 +303,7 @@ class TradingEngine:
             supported_markets = getattr(
                 broker,
                 "supported_markets",
-                frozenset({MarketType.CRYPTO, MarketType.US_STOCK}),
+                frozenset({MarketType.CRYPTO, MarketType.B3_STOCK, MarketType.US_STOCK}),
             )
 
             enabled_items = [
@@ -655,7 +655,7 @@ class TradingEngine:
         supported_markets = getattr(
             broker,
             "supported_markets",
-            frozenset({MarketType.CRYPTO, MarketType.US_STOCK}),
+            frozenset({MarketType.CRYPTO, MarketType.B3_STOCK, MarketType.US_STOCK}),
         )
         if request.market not in supported_markets:
             raise ValueError(

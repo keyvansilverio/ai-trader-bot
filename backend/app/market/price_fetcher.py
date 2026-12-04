@@ -199,7 +199,7 @@ class PriceFetcher:
         if mkt == MarketType.CRYPTO:
             quote = await self._get_crypto_quote(norm, errors)
         else:
-            quote = await self._get_stock_quote(norm, errors)
+            quote = await self._get_stock_quote(norm, mkt, errors)
 
         if quote is None:
             raise PriceFetchError(
@@ -250,7 +250,7 @@ class PriceFetcher:
         if mkt == MarketType.CRYPTO:
             candles = await self._get_crypto_candles(norm, timeframe, limit, errors)
         else:
-            candles = await self._get_stock_candles(norm, timeframe, limit, errors)
+            candles = await self._get_stock_candles(norm, mkt, timeframe, limit, errors)
 
         if candles is None:
             raise PriceFetchError(
@@ -340,13 +340,24 @@ class PriceFetcher:
         return None
 
     async def _get_stock_quote(
-        self, norm_symbol: str, errors: list[str]
+        self, norm_symbol: str, market: MarketType, errors: list[str]
     ) -> Optional[Quote]:
+        yf_symbol = (
+            f"{norm_symbol}.SA"
+            if market == MarketType.B3_STOCK and not norm_symbol.endswith(".SA")
+            else norm_symbol
+        )
         if not self.is_in_cooldown("yfinance"):
             try:
                 if self._yf_quote_fn is not None:
-                    return await asyncio.to_thread(self._yf_quote_fn, norm_symbol)
-                return await asyncio.to_thread(self._fetch_yfinance_quote_sync, norm_symbol)
+                    q = await asyncio.to_thread(self._yf_quote_fn, yf_symbol)
+                    return q.model_copy(update={"symbol": norm_symbol, "market": market})
+                return await asyncio.to_thread(
+                    self._fetch_yfinance_quote_sync,
+                    yf_symbol,
+                    market=market,
+                    norm_symbol=norm_symbol,
+                )
             except Exception as exc:
                 msg = str(exc).lower()
                 if "429" in msg or "rate" in msg or "50" in msg:
@@ -355,31 +366,46 @@ class PriceFetcher:
         else:
             errors.append("yfinance: in cooldown")
 
-        if self.settings.alpha_vantage_api_key and not self.is_in_cooldown(
-            "alpha_vantage"
-        ):
-            try:
-                return await self._fetch_alpha_vantage_quote(norm_symbol)
-            except Exception as exc:
-                errors.append(f"alpha_vantage: {exc}")
-        elif not self.settings.alpha_vantage_api_key:
-            errors.append("alpha_vantage: api key not configured")
-        else:
-            errors.append("alpha_vantage: in cooldown")
+        if market == MarketType.US_STOCK:
+            if self.settings.alpha_vantage_api_key and not self.is_in_cooldown(
+                "alpha_vantage"
+            ):
+                try:
+                    return await self._fetch_alpha_vantage_quote(norm_symbol)
+                except Exception as exc:
+                    errors.append(f"alpha_vantage: {exc}")
+            elif not self.settings.alpha_vantage_api_key:
+                errors.append("alpha_vantage: api key not configured")
+            else:
+                errors.append("alpha_vantage: in cooldown")
 
         return None
 
     async def _get_stock_candles(
-        self, norm_symbol: str, timeframe: str, limit: int, errors: list[str]
+        self, norm_symbol: str, market: MarketType, timeframe: str, limit: int, errors: list[str]
     ) -> Optional[list[Candle]]:
+        yf_symbol = (
+            f"{norm_symbol}.SA"
+            if market == MarketType.B3_STOCK and not norm_symbol.endswith(".SA")
+            else norm_symbol
+        )
         if not self.is_in_cooldown("yfinance"):
             try:
                 if self._yf_candles_fn is not None:
-                    return await asyncio.to_thread(
-                        self._yf_candles_fn, norm_symbol, timeframe, limit
+                    raw_candles = await asyncio.to_thread(
+                        self._yf_candles_fn, yf_symbol, timeframe, limit
                     )
+                    return [
+                        c.model_copy(update={"symbol": norm_symbol, "market": market})
+                        for c in raw_candles
+                    ]
                 return await asyncio.to_thread(
-                    self._fetch_yfinance_candles_sync, norm_symbol, timeframe, limit
+                    self._fetch_yfinance_candles_sync,
+                    yf_symbol,
+                    timeframe,
+                    limit,
+                    market=market,
+                    norm_symbol=norm_symbol,
                 )
             except Exception as exc:
                 msg = str(exc).lower()
@@ -389,19 +415,20 @@ class PriceFetcher:
         else:
             errors.append("yfinance: in cooldown")
 
-        if self.settings.alpha_vantage_api_key and not self.is_in_cooldown(
-            "alpha_vantage"
-        ):
-            try:
-                return await self._fetch_alpha_vantage_candles(
-                    norm_symbol, timeframe, limit
-                )
-            except Exception as exc:
-                errors.append(f"alpha_vantage: {exc}")
-        elif not self.settings.alpha_vantage_api_key:
-            errors.append("alpha_vantage: api key not configured")
-        else:
-            errors.append("alpha_vantage: in cooldown")
+        if market == MarketType.US_STOCK:
+            if self.settings.alpha_vantage_api_key and not self.is_in_cooldown(
+                "alpha_vantage"
+            ):
+                try:
+                    return await self._fetch_alpha_vantage_candles(
+                        norm_symbol, timeframe, limit
+                    )
+                except Exception as exc:
+                    errors.append(f"alpha_vantage: {exc}")
+            elif not self.settings.alpha_vantage_api_key:
+                errors.append("alpha_vantage: api key not configured")
+            else:
+                errors.append("alpha_vantage: in cooldown")
 
         return None
 
@@ -551,11 +578,16 @@ class PriceFetcher:
         return candles[-limit:]
 
     @staticmethod
-    def _fetch_yfinance_quote_sync(norm_symbol: str) -> Quote:
-        ticker = yf.Ticker(norm_symbol)
+    def _fetch_yfinance_quote_sync(
+        yf_symbol: str,
+        *,
+        market: MarketType = MarketType.US_STOCK,
+        norm_symbol: Optional[str] = None,
+    ) -> Quote:
+        ticker = yf.Ticker(yf_symbol)
         hist = ticker.history(period="5d", interval="1d", auto_adjust=False)
         if hist is None or hist.empty:
-            raise ValueError(f"yfinance returned empty data for {norm_symbol}")
+            raise ValueError(f"yfinance returned empty data for {yf_symbol}")
 
         last_row = hist.iloc[-1]
         price = float(last_row["Close"])
@@ -573,8 +605,8 @@ class PriceFetcher:
             ts = ts.astimezone(timezone.utc)
 
         return Quote(
-            symbol=norm_symbol,
-            market=MarketType.US_STOCK,
+            symbol=norm_symbol or yf_symbol,
+            market=market,
             price=price,
             change_24h_pct=change_pct,
             volume_24h=volume,
@@ -584,7 +616,12 @@ class PriceFetcher:
 
     @staticmethod
     def _fetch_yfinance_candles_sync(
-        norm_symbol: str, timeframe: str, limit: int
+        yf_symbol: str,
+        timeframe: str,
+        limit: int,
+        *,
+        market: MarketType = MarketType.US_STOCK,
+        norm_symbol: Optional[str] = None,
     ) -> list[Candle]:
         yf_interval = "1h" if timeframe == "4h" else timeframe
         period_map = {
@@ -597,10 +634,10 @@ class PriceFetcher:
             "1d": "5y",
         }
         period = period_map.get(timeframe, "60d")
-        ticker = yf.Ticker(norm_symbol)
+        ticker = yf.Ticker(yf_symbol)
         hist = ticker.history(period=period, interval=yf_interval, auto_adjust=False)
         if hist is None or hist.empty:
-            raise ValueError(f"yfinance returned empty candles for {norm_symbol}")
+            raise ValueError(f"yfinance returned empty candles for {yf_symbol}")
 
         if timeframe == "4h":
             hist = (
@@ -617,6 +654,7 @@ class PriceFetcher:
                 .dropna()
             )
 
+        out_symbol = norm_symbol or yf_symbol
         candles: list[Candle] = []
         for idx, row in hist.iterrows():
             ts = idx.to_pydatetime()
@@ -626,8 +664,8 @@ class PriceFetcher:
                 ts = ts.astimezone(timezone.utc)
             candles.append(
                 Candle(
-                    symbol=norm_symbol,
-                    market=MarketType.US_STOCK,
+                    symbol=out_symbol,
+                    market=market,
                     timeframe=timeframe,
                     timestamp=ts,
                     open=float(row["Open"]),

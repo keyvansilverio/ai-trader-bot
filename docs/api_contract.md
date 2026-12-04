@@ -39,10 +39,10 @@ All `4xx` / `5xx` errors use FastAPI's standard JSON shape:
 
 | Enum | Allowed String Values |
 |---|---|
-| `MarketType` | `"crypto"`, `"us_stock"` |
+| `MarketType` | `"crypto"`, `"b3_stock"`, `"us_stock"` |
 | `OrderSide` | `"buy"`, `"sell"` |
 | `SignalAction` | `"buy"`, `"sell"`, `"hold"` |
-| `BrokerMode` | `"paper"`, `"binance_testnet"`, `"binance_live"`, `"bybit_testnet"`, `"bybit_live"`, `"okx_demo"`, `"okx_live"`, `"kraken_live"`, `"alpaca_paper"`, `"alpaca_live"` |
+| `BrokerMode` | `"paper"`, `"toro_demo"`, `"toro_live"`, `"b3_mt5_demo"`, `"b3_mt5_live"`, `"mercadobitcoin_live"`, `"foxbit_live"`, `"binance_testnet"`, `"binance_live"`, `"okx_demo"`, `"okx_live"`, `"bybit_testnet"`, `"bybit_live"`, `"kraken_live"` |
 
 ---
 
@@ -583,7 +583,7 @@ Returns the active `BotConfig`.
 
 Validates, persists, and applies a new `BotConfig`.
 
-- **Safety Rule**: Switching `broker` to any live mode (`binance_live`, `bybit_live`, `okx_live`, `kraken_live`, `alpaca_live`) requires `live_trading_enabled == true` in **both** the request payload and server environment (`LIVE_TRADING_ENABLED=true`), otherwise returns `403 Forbidden`.
+- **Safety Rule**: Switching `broker` to any live mode (`toro_live`, `b3_mt5_live`, `mercadobitcoin_live`, `foxbit_live`, `binance_live`, `okx_live`, `bybit_live`, `kraken_live`) requires `live_trading_enabled == true` in **both** the request payload and server environment (`LIVE_TRADING_ENABLED=true`), otherwise returns `403 Forbidden`.
 - **Request Body**: `BotConfig`
 - **Response `200 OK`**: updated `BotConfig`
 
@@ -591,24 +591,24 @@ Validates, persists, and applies a new `BotConfig`.
 
 ### 3.19 `GET /api/brokers`
 
-Lists all supported exchange broker providers (`binance`, `bybit`, `okx`, `kraken`, `alpaca`), their modes, supported markets, and masked credential status (never returning `api_secret` or `passphrase`).
+Lists all 8 supported exchange broker providers in Brazil-first order (`toro`, `b3_mt5`, `mercadobitcoin`, `foxbit`, `binance`, `okx`, `bybit`, `kraken`), their modes, supported markets, and masked credential status (never returning `api_secret` or `passphrase`).
 
 - **Response `200 OK`** (`list[BrokerInfo]`):
 ```json
 [
   {
-    "provider": "binance",
-    "display_name": "Binance Spot",
-    "modes": ["binance_testnet", "binance_live"],
-    "supported_markets": ["crypto"],
+    "provider": "toro",
+    "display_name": "Toro Investimentos (MT5)",
+    "modes": ["toro_demo", "toro_live"],
+    "supported_markets": ["b3_stock"],
     "configured_testnet": true,
     "configured_live": false,
-    "masked_api_key_testnet": "ab12****xy89",
+    "masked_api_key_testnet": "tr12****xy89",
     "masked_api_key_live": null,
-    "base_url_testnet": null,
+    "base_url_testnet": "https://mt5.example.com",
     "base_url_live": null,
     "requires_passphrase": false,
-    "notes": "Suporta Spot Testnet e Live..."
+    "notes": "Corretagem zero na B3 via MetaTrader 5 Bridge..."
   }
 ]
 ```
@@ -619,7 +619,7 @@ Lists all supported exchange broker providers (`binance`, `bybit`, `okx`, `krake
 
 Encrypts `api_key`, `api_secret`, and optional `passphrase` using AES-256-GCM (PBKDF2-HMAC-SHA256, 200,000 iterations) into SQLite and reloads the active `TradingEngine` broker if applicable.
 
-- **Path Parameter**: `provider` (`binance` | `bybit` | `okx` | `kraken` | `alpaca`)
+- **Path Parameter**: `provider` (`toro` | `b3_mt5` | `mercadobitcoin` | `foxbit` | `binance` | `okx` | `bybit` | `kraken`)
 - **Request Body** (`BrokerCredentialsInput`):
 ```json
 {

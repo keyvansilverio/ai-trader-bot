@@ -19,6 +19,10 @@ DEFAULT_WATCHLIST: list[WatchlistItem] = [
     WatchlistItem(symbol="BTC/USDT", market=MarketType.CRYPTO, enabled=True, timeframe="15m"),
     WatchlistItem(symbol="ETH/USDT", market=MarketType.CRYPTO, enabled=True, timeframe="15m"),
     WatchlistItem(symbol="SOL/USDT", market=MarketType.CRYPTO, enabled=True, timeframe="15m"),
+    WatchlistItem(symbol="PETR4", market=MarketType.B3_STOCK, enabled=True, timeframe="15m"),
+    WatchlistItem(symbol="VALE3", market=MarketType.B3_STOCK, enabled=True, timeframe="15m"),
+    WatchlistItem(symbol="ITUB4", market=MarketType.B3_STOCK, enabled=True, timeframe="15m"),
+    WatchlistItem(symbol="BOVA11", market=MarketType.B3_STOCK, enabled=True, timeframe="15m"),
     WatchlistItem(symbol="AAPL", market=MarketType.US_STOCK, enabled=True, timeframe="15m"),
     WatchlistItem(symbol="NVDA", market=MarketType.US_STOCK, enabled=True, timeframe="15m"),
     WatchlistItem(symbol="MSFT", market=MarketType.US_STOCK, enabled=True, timeframe="15m"),
@@ -83,9 +87,19 @@ class Settings(BaseSettings):
     kraken_api_key: str = ""
     kraken_api_secret: str = ""
 
-    alpaca_api_key: str = ""
-    alpaca_api_secret: str = ""
-    alpaca_paper: bool = True
+    toro_bridge_url: str = ""
+    toro_bridge_token: str = ""
+    toro_bridge_secret: str = ""
+
+    b3_mt5_bridge_url: str = ""
+    b3_mt5_bridge_token: str = ""
+    b3_mt5_bridge_secret: str = ""
+
+    mercadobitcoin_api_login: str = ""
+    mercadobitcoin_api_password: str = ""
+
+    foxbit_api_key: str = ""
+    foxbit_api_secret: str = ""
 
     alpha_vantage_api_key: str = ""
 

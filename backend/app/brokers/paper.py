@@ -40,7 +40,7 @@ class PaperBroker(BrokerAdapter):
 
     @property
     def supported_markets(self) -> frozenset[MarketType]:
-        return frozenset({MarketType.CRYPTO, MarketType.US_STOCK})
+        return frozenset({MarketType.CRYPTO, MarketType.B3_STOCK, MarketType.US_STOCK})
 
     async def test_connection(self) -> BrokerTestResponse:
         account = self.db.get_account(BrokerMode.PAPER)
