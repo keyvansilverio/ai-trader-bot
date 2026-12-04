@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
-from typing import Optional
+from typing import Literal
 
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.models import BotConfig, BrokerMode, MarketType, RiskConfig, WatchlistItem
+
+_PLACEHOLDER_TOKENS = frozenset(
+    {"changeme", "secret", "test", "default", "token", "dev-token"}
+)
 
 DEFAULT_WATCHLIST: list[WatchlistItem] = [
     WatchlistItem(symbol="BTC/USDT", market=MarketType.CRYPTO, enabled=True, timeframe="15m"),
@@ -20,6 +26,20 @@ DEFAULT_WATCHLIST: list[WatchlistItem] = [
 ]
 
 
+def _parse_csv(raw: str) -> list[str]:
+    stripped = raw.strip()
+    if not stripped:
+        return []
+    if stripped.startswith("["):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, list):
+                return [str(item).strip() for item in parsed if str(item).strip()]
+        except json.JSONDecodeError:
+            pass
+    return [item.strip() for item in stripped.split(",") if item.strip()]
+
+
 class Settings(BaseSettings):
     """Runtime settings for AI Trader Bot loaded from environment variables and .env."""
 
@@ -28,6 +48,15 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    app_env: Literal["development", "test", "production"] = "development"
+    cors_allowed_origins: str = "http://localhost:3000,http://127.0.0.1:8000"
+    trusted_hosts: str = "localhost,127.0.0.1,testserver"
+    trust_proxy_headers: bool = True
+    max_request_body_bytes: int = 1_048_576
+    rate_limit_enabled: bool = True
+    rate_limit_default_per_minute: int = 120
+    rate_limit_sensitive_per_minute: int = 20
 
     paper_initial_capital: float = 100000.0
     trade_fee_rate: float = 0.001
@@ -52,8 +81,62 @@ class Settings(BaseSettings):
     app_api_token: str = ""
     database_path: str = "./data/trader.db"
 
+    @field_validator("app_env", mode="before")
+    @classmethod
+    def _normalize_app_env(cls, value: object) -> str:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return str(value)
 
-def default_bot_config(settings: Optional[Settings] = None) -> BotConfig:
+    @property
+    def is_production(self) -> bool:
+        """Return True when running in production mode."""
+        return self.app_env.lower() == "production"
+
+    @property
+    def docs_enabled(self) -> bool:
+        """Disable interactive OpenAPI/Swagger docs in production."""
+        return not self.is_production
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Parse cors_allowed_origins CSV into a list of origin strings."""
+        return _parse_csv(self.cors_allowed_origins)
+
+    @property
+    def trusted_hosts_list(self) -> list[str]:
+        """Parse trusted_hosts CSV into a list of allowed host patterns."""
+        return _parse_csv(self.trusted_hosts)
+
+    @model_validator(mode="after")
+    def _validate_security_settings(self) -> Settings:
+        if self.max_request_body_bytes < 1024:
+            raise ValueError("max_request_body_bytes must be >= 1024 bytes.")
+        if self.rate_limit_default_per_minute < 1 or self.rate_limit_sensitive_per_minute < 1:
+            raise ValueError("Rate limit thresholds must be >= 1.")
+
+        if self.is_production:
+            token = self.app_api_token.strip()
+            token_lower = token.lower()
+            token_stem = token_lower.strip("0123456789-_")
+            if (
+                not token
+                or len(token) < 32
+                or token_lower in _PLACEHOLDER_TOKENS
+                or token_stem in _PLACEHOLDER_TOKENS
+            ):
+                raise ValueError(
+                    "APP_API_TOKEN is required in production, must be at least 32 characters, "
+                    "and must not use placeholder values."
+                )
+            if "*" in self.cors_origins_list:
+                raise ValueError("CORS_ALLOWED_ORIGINS cannot contain wildcard '*' in production.")
+            if "*" in self.trusted_hosts_list:
+                raise ValueError("TRUSTED_HOSTS cannot contain wildcard '*' in production.")
+        return self
+
+
+def default_bot_config(settings: Settings | None = None) -> BotConfig:
     """Build a default BotConfig using the provided or cached Settings."""
     cfg = settings or get_settings()
     return BotConfig(

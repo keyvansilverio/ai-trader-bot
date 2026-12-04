@@ -8,6 +8,7 @@ from typing import Optional
 
 import anyio
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi.responses import JSONResponse
 
 from app.api.deps import ServiceContainer, get_container, verify_api_token, verify_ws_token
 from app.db.database import normalize_symbol as _db_normalize_symbol
@@ -84,6 +85,27 @@ def _check_database_ok(container: ServiceContainer) -> bool:
         return bool(container.db.ping())
     except Exception:
         return False
+
+
+@public_router.get("/health/live")
+async def get_health_live() -> dict[str, str]:
+    """Unauthenticated liveness probe."""
+    return {"status": "alive"}
+
+
+@public_router.get("/health/ready")
+async def get_health_ready(container: ServiceContainer = Depends(get_container)) -> JSONResponse:
+    """Unauthenticated readiness probe verifying SQLite connectivity."""
+    database_ok = _check_database_ok(container)
+    if not database_ok:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "not_ready", "database_ok": False},
+        )
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={"status": "ready", "database_ok": True},
+    )
 
 
 @public_router.get("/api/health", response_model=HealthResponse)

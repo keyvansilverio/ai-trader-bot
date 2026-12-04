@@ -315,12 +315,34 @@ class Database:
             filtered["updated_at"] = _to_iso(filtered["updated_at"])
 
         with self._lock:
-            self._ensure_account_locked(broker_key)
-            assignments = ", ".join(f"{col} = ?" for col in filtered)
-            values = list(filtered.values()) + [broker_key]
+            existing = dict(self._ensure_account_locked(broker_key))
+            existing.update(filtered)
             self._conn.execute(
-                f"UPDATE accounts SET {assignments} WHERE broker = ?",
-                values,
+                """
+                UPDATE accounts
+                SET initial_capital = ?,
+                    cash_balance = ?,
+                    realized_pnl = ?,
+                    peak_equity = ?,
+                    max_drawdown_pct = ?,
+                    daily_pnl = ?,
+                    daily_anchor_equity = ?,
+                    daily_anchor_date = ?,
+                    updated_at = ?
+                WHERE broker = ?
+                """,
+                (
+                    existing["initial_capital"],
+                    existing["cash_balance"],
+                    existing["realized_pnl"],
+                    existing["peak_equity"],
+                    existing["max_drawdown_pct"],
+                    existing["daily_pnl"],
+                    existing["daily_anchor_equity"],
+                    existing["daily_anchor_date"],
+                    existing["updated_at"],
+                    broker_key,
+                ),
             )
             return dict(
                 self._conn.execute(
@@ -514,25 +536,27 @@ class Database:
         offset: int = 0,
     ) -> list[TradeRecord]:
         """List historical trades ordered newest-first."""
-        clauses: list[str] = []
-        params: list[Any] = []
-        if symbol is not None:
-            clauses.append("symbol = ?")
-            params.append(normalize_symbol(symbol, market))
-        if market is not None:
-            clauses.append("market = ?")
-            params.append(_enum_val(market))
-
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"""
-            SELECT * FROM trades {where}
-            ORDER BY executed_at DESC, rowid DESC
-            LIMIT ? OFFSET ?
-        """
-        params.extend([int(limit), int(offset)])
+        norm_symbol = normalize_symbol(symbol, market) if symbol is not None else None
+        market_val = _enum_val(market) if market is not None else None
 
         with self._lock:
-            rows = self._conn.execute(sql, params).fetchall()
+            rows = self._conn.execute(
+                """
+                SELECT * FROM trades
+                WHERE (? IS NULL OR symbol = ?)
+                  AND (? IS NULL OR market = ?)
+                ORDER BY executed_at DESC, rowid DESC
+                LIMIT ? OFFSET ?
+                """,
+                (
+                    norm_symbol,
+                    norm_symbol,
+                    market_val,
+                    market_val,
+                    int(limit),
+                    int(offset),
+                ),
+            ).fetchall()
             return [
                 TradeRecord(
                     id=r["id"],
@@ -649,28 +673,30 @@ class Database:
         limit: int = 50,
     ) -> list[ConsensusSignal]:
         """List consensus signals ordered newest-first."""
-        clauses: list[str] = []
-        params: list[Any] = []
-        if symbol is not None:
-            clauses.append("symbol = ?")
-            params.append(normalize_symbol(symbol, market))
-        if market is not None:
-            clauses.append("market = ?")
-            params.append(_enum_val(market))
-        if action is not None:
-            clauses.append("action = ?")
-            params.append(_enum_val(action))
-
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"""
-            SELECT * FROM signals {where}
-            ORDER BY created_at DESC, rowid DESC
-            LIMIT ?
-        """
-        params.append(int(limit))
+        norm_symbol = normalize_symbol(symbol, market) if symbol is not None else None
+        market_val = _enum_val(market) if market is not None else None
+        action_val = _enum_val(action) if action is not None else None
 
         with self._lock:
-            rows = self._conn.execute(sql, params).fetchall()
+            rows = self._conn.execute(
+                """
+                SELECT * FROM signals
+                WHERE (? IS NULL OR symbol = ?)
+                  AND (? IS NULL OR market = ?)
+                  AND (? IS NULL OR action = ?)
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?
+                """,
+                (
+                    norm_symbol,
+                    norm_symbol,
+                    market_val,
+                    market_val,
+                    action_val,
+                    action_val,
+                    int(limit),
+                ),
+            ).fetchall()
             result: list[ConsensusSignal] = []
             for r in rows:
                 votes_data = json.loads(r["votes_json"])
