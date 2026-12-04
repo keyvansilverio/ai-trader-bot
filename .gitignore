@@ -19,6 +19,19 @@ build/
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+infra/docker/secrets/*
+!infra/docker/secrets/.gitkeep
+
+# Terraform
+**/.terraform/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+terraform.tfvars
+!*.tfvars.example
 
 # Local SQLite databases & runtime data
 *.db
