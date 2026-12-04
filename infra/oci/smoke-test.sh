@@ -40,11 +40,11 @@ if [[ -n "${API_TOKEN}" ]]; then
   echo "OK /api/dashboard bloqueado sem token (401)"
   curl -fsS "${BASE_URL}/api/dashboard" \
     -H "Authorization: Bearer ${API_TOKEN}" \
-    | grep -q '"equity"'
+    | grep -q '"total_equity"'
   echo "OK /api/dashboard autenticado com Bearer token"
 else
   echo "AVISO: APP_API_TOKEN não informado; testando /api/dashboard sem Bearer (esperado apenas em dev local)."
-  curl -fsS "${BASE_URL}/api/dashboard" | grep -q '"equity"'
+  curl -fsS "${BASE_URL}/api/dashboard" | grep -q '"total_equity"'
   echo "OK /api/dashboard (dev)"
 fi
 

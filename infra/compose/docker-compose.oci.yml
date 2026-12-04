@@ -34,8 +34,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "0.50"
-          memory: 256M
+          cpus: "${CADDY_CPU_LIMIT:-0.20}"
+          memory: "${CADDY_MEM_LIMIT:-192M}"
 
   api:
     build:
@@ -67,8 +67,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "1.50"
-          memory: 2G
+          cpus: "${API_CPU_LIMIT:-0.80}"
+          memory: "${API_MEM_LIMIT:-768M}"
 
 volumes:
   caddy_data:
