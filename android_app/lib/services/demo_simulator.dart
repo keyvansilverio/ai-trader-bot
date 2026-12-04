@@ -44,6 +44,10 @@ class DemoSimulator {
         WatchlistItem(symbol: 'BTC/USDT', market: MarketType.crypto),
         WatchlistItem(symbol: 'ETH/USDT', market: MarketType.crypto),
         WatchlistItem(symbol: 'SOL/USDT', market: MarketType.crypto),
+        WatchlistItem(symbol: 'PETR4', market: MarketType.b3Stock),
+        WatchlistItem(symbol: 'VALE3', market: MarketType.b3Stock),
+        WatchlistItem(symbol: 'ITUB4', market: MarketType.b3Stock),
+        WatchlistItem(symbol: 'BOVA11', market: MarketType.b3Stock),
         WatchlistItem(symbol: 'AAPL', market: MarketType.usStock),
         WatchlistItem(symbol: 'NVDA', market: MarketType.usStock),
         WatchlistItem(symbol: 'MSFT', market: MarketType.usStock),
@@ -84,6 +88,50 @@ class DemoSimulator {
         ask: 218.5,
         change24hPct: -0.74,
         volume24h: 542100.0,
+        timestamp: now,
+        source: 'demo_sim',
+      ),
+      'PETR4': Quote(
+        symbol: 'PETR4',
+        market: MarketType.b3Stock,
+        price: 38.45,
+        bid: 38.43,
+        ask: 38.47,
+        change24hPct: 1.62,
+        volume24h: 32500000.0,
+        timestamp: now,
+        source: 'demo_sim',
+      ),
+      'VALE3': Quote(
+        symbol: 'VALE3',
+        market: MarketType.b3Stock,
+        price: 61.20,
+        bid: 61.17,
+        ask: 61.23,
+        change24hPct: 0.88,
+        volume24h: 21400000.0,
+        timestamp: now,
+        source: 'demo_sim',
+      ),
+      'ITUB4': Quote(
+        symbol: 'ITUB4',
+        market: MarketType.b3Stock,
+        price: 35.10,
+        bid: 35.08,
+        ask: 35.12,
+        change24hPct: -0.31,
+        volume24h: 18700000.0,
+        timestamp: now,
+        source: 'demo_sim',
+      ),
+      'BOVA11': Quote(
+        symbol: 'BOVA11',
+        market: MarketType.b3Stock,
+        price: 126.50,
+        bid: 126.46,
+        ask: 126.54,
+        change24hPct: 0.95,
+        volume24h: 6800000.0,
         timestamp: now,
         source: 'demo_sim',
       ),
@@ -387,6 +435,44 @@ class DemoSimulator {
       ..clear()
       ..addAll(const [
         BrokerInfo(
+          provider: 'toro',
+          displayName: 'Toro',
+          modes: [BrokerMode.toroDemo, BrokerMode.toroLive],
+          supportedMarkets: [MarketType.b3Stock],
+          requiresPassphrase: false,
+          notes:
+              'Toro Investimentos (B3 Brasil) via Bridge MetaTrader 5 gratuito com corretagem zero.',
+        ),
+        BrokerInfo(
+          provider: 'b3_mt5',
+          displayName: 'Clear/Rico/XP (MT5)',
+          modes: [BrokerMode.b3Mt5Demo, BrokerMode.b3Mt5Live],
+          supportedMarkets: [MarketType.b3Stock],
+          requiresPassphrase: false,
+          notes:
+              'Clear, Rico, XP ou Genial na B3 via Bridge MetaTrader 5 gratuito.',
+        ),
+        BrokerInfo(
+          provider: 'mercadobitcoin',
+          displayName: 'Mercado Bitcoin',
+          modes: [BrokerMode.mercadobitcoinLive],
+          supportedMarkets: [MarketType.crypto],
+          baseUrlLive: 'https://api.mercadobitcoin.net/api/v4',
+          requiresPassphrase: false,
+          notes:
+              'Exchange brasileira (API v4): opera pares em BRL via Login/Password API v4.',
+        ),
+        BrokerInfo(
+          provider: 'foxbit',
+          displayName: 'Foxbit',
+          modes: [BrokerMode.foxbitLive],
+          supportedMarkets: [MarketType.crypto],
+          baseUrlLive: 'https://api.foxbit.com.br/rest/v3',
+          requiresPassphrase: false,
+          notes:
+              'Exchange brasileira (API v3): opera pares em BRL via API Key e Secret.',
+        ),
+        BrokerInfo(
           provider: 'binance',
           displayName: 'Binance',
           modes: [BrokerMode.binanceTestnet, BrokerMode.binanceLive],
@@ -400,6 +486,17 @@ class DemoSimulator {
               'Spot Testnet, Global ou Binance.US (informe URL Base https://api.binance.us se necessário).',
         ),
         BrokerInfo(
+          provider: 'okx',
+          displayName: 'OKX',
+          modes: [BrokerMode.okxDemo, BrokerMode.okxLive],
+          supportedMarkets: [MarketType.crypto],
+          baseUrlTestnet: 'https://www.okx.com',
+          baseUrlLive: 'https://www.okx.com',
+          requiresPassphrase: true,
+          notes:
+              'OKX V5 Spot exige API Key, Secret e Passphrase (x-simulated-trading no Demo).',
+        ),
+        BrokerInfo(
           provider: 'bybit',
           displayName: 'Bybit',
           modes: [BrokerMode.bybitTestnet, BrokerMode.bybitLive],
@@ -410,16 +507,6 @@ class DemoSimulator {
           notes: 'Bybit V5 Unified Spot (Testnet e Live).',
         ),
         BrokerInfo(
-          provider: 'okx',
-          displayName: 'OKX',
-          modes: [BrokerMode.okxDemo, BrokerMode.okxLive],
-          supportedMarkets: [MarketType.crypto],
-          baseUrlTestnet: 'https://www.okx.com',
-          baseUrlLive: 'https://www.okx.com',
-          requiresPassphrase: true,
-          notes: 'OKX V5 Spot exige API Key, Secret e Passphrase (x-simulated-trading no Demo).',
-        ),
-        BrokerInfo(
           provider: 'kraken',
           displayName: 'Kraken',
           modes: [BrokerMode.krakenLive],
@@ -427,16 +514,6 @@ class DemoSimulator {
           baseUrlLive: 'https://api.kraken.com',
           requiresPassphrase: false,
           notes: 'Kraken Spot opera apenas em modo Live (sem Testnet oficial).',
-        ),
-        BrokerInfo(
-          provider: 'alpaca',
-          displayName: 'Alpaca',
-          modes: [BrokerMode.alpacaPaper, BrokerMode.alpacaLive],
-          supportedMarkets: [MarketType.usStock, MarketType.crypto],
-          baseUrlTestnet: 'https://paper-api.alpaca.markets',
-          baseUrlLive: 'https://api.alpaca.markets',
-          requiresPassphrase: false,
-          notes: 'Ações EUA e Cripto (BTC/USD, ETH/USD) em Paper e Live.',
         ),
       ]);
   }
@@ -1168,9 +1245,11 @@ class DemoSimulator {
       );
     }
 
-    final balances = provider == 'alpaca'
-        ? const {'USD': 25000.0, 'BTC': 0.08}
-        : const {'USDT': 10000.0, 'BTC': 0.12, 'ETH': 1.5};
+    final balances = switch (provider) {
+      'toro' || 'b3_mt5' => const {'BRL': 50000.0},
+      'mercadobitcoin' || 'foxbit' => const {'BRL': 15000.0, 'BTC': 0.05},
+      _ => const {'USDT': 10000.0, 'BTC': 0.12, 'ETH': 1.5},
+    };
 
     return BrokerTestResponse(
       provider: provider,

@@ -12,92 +12,103 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
-  group('BrokerMode & Broker Frozen JSON Contract', () {
-    test('BrokerMode supports all 10 frozen modes and live detection', () {
+  group('MarketType, BrokerMode & Frozen JSON Contract (Wave 7)', () {
+    test('MarketType supports crypto, b3_stock and us_stock', () {
+      expect(MarketType.values.length, 3);
+      expect(MarketType.fromApi('crypto'), MarketType.crypto);
+      expect(MarketType.fromApi('b3_stock'), MarketType.b3Stock);
+      expect(MarketType.b3Stock.labelPt, 'B3 (Brasil)');
+      expect(MarketType.fromApi('us_stock'), MarketType.usStock);
+    });
+
+    test('BrokerMode supports all 14 frozen modes and 8 live modes', () {
       const expected = <String, bool>{
         'paper': false,
+        'toro_demo': false,
+        'toro_live': true,
+        'b3_mt5_demo': false,
+        'b3_mt5_live': true,
+        'mercadobitcoin_live': true,
+        'foxbit_live': true,
         'binance_testnet': false,
         'binance_live': true,
-        'bybit_testnet': false,
-        'bybit_live': true,
         'okx_demo': false,
         'okx_live': true,
+        'bybit_testnet': false,
+        'bybit_live': true,
         'kraken_live': true,
-        'alpaca_paper': false,
-        'alpaca_live': true,
       };
 
-      expect(BrokerMode.values.length, 10);
+      expect(BrokerMode.values.length, 14);
+      var liveCount = 0;
       for (final entry in expected.entries) {
         final mode = BrokerMode.fromApi(entry.key);
         expect(mode.apiValue, entry.key);
         expect(mode.isLive, entry.value);
+        if (mode.isLive) liveCount++;
         expect(mode.labelPt, isNotEmpty);
         expect(mode.shortBadge, isNotEmpty);
       }
+      expect(liveCount, 8);
       expect(BrokerMode.fromApi('unknown_mode'), BrokerMode.paper);
     });
 
     test('BrokerInfo, BrokerCredentialsInput, BrokerTestResponse match JSON contract', () {
       final info = BrokerInfo.fromJson({
-        'provider': 'okx',
-        'display_name': 'OKX',
-        'modes': ['okx_demo', 'okx_live'],
-        'supported_markets': ['crypto'],
+        'provider': 'toro',
+        'display_name': 'Toro',
+        'modes': ['toro_demo', 'toro_live'],
+        'supported_markets': ['b3_stock'],
         'configured_testnet': true,
         'configured_live': false,
-        'masked_api_key_testnet': 'ab12****xy89',
+        'masked_api_key_testnet': 'toro****8899',
         'masked_api_key_live': null,
-        'base_url_testnet': 'https://www.okx.com',
-        'base_url_live': 'https://www.okx.com',
-        'requires_passphrase': true,
-        'notes': 'OKX V5 Spot',
+        'base_url_testnet': 'https://mt5.example.com',
+        'base_url_live': null,
+        'requires_passphrase': false,
+        'notes': 'Toro Investimentos MT5 Bridge',
       });
 
-      expect(info.provider, 'okx');
-      expect(info.displayName, 'OKX');
-      expect(info.modes, [BrokerMode.okxDemo, BrokerMode.okxLive]);
-      expect(info.supportedMarkets, [MarketType.crypto]);
+      expect(info.provider, 'toro');
+      expect(info.displayName, 'Toro');
+      expect(info.modes, [BrokerMode.toroDemo, BrokerMode.toroLive]);
+      expect(info.supportedMarkets, [MarketType.b3Stock]);
       expect(info.configuredTestnet, isTrue);
       expect(info.configuredLive, isFalse);
-      expect(info.maskedApiKeyTestnet, 'ab12****xy89');
-      expect(info.requiresPassphrase, isTrue);
+      expect(info.maskedApiKeyTestnet, 'toro****8899');
+      expect(info.requiresPassphrase, isFalse);
 
       const input = BrokerCredentialsInput(
-        apiKey: 'my-key-1234',
-        apiSecret: 'my-secret-5678',
-        passphrase: 'my-passphrase',
-        isTestnet: true,
-        baseUrl: 'https://www.okx.com',
+        apiKey: 'mb-login-1234',
+        apiSecret: 'mb-password-5678',
+        isTestnet: false,
       );
       expect(input.toJson(), {
-        'api_key': 'my-key-1234',
-        'api_secret': 'my-secret-5678',
-        'passphrase': 'my-passphrase',
-        'is_testnet': true,
-        'base_url': 'https://www.okx.com',
+        'api_key': 'mb-login-1234',
+        'api_secret': 'mb-password-5678',
+        'is_testnet': false,
       });
 
       final testRes = BrokerTestResponse.fromJson({
-        'provider': 'binance',
-        'mode': 'binance_testnet',
-        'reachable': false,
-        'authenticated': false,
-        'latency_ms': 145.6,
-        'balance_summary': {'USDT': 1250.5},
-        'geo_restricted': true,
-        'message': 'HTTP 451 geo-restricted',
+        'provider': 'foxbit',
+        'mode': 'foxbit_live',
+        'reachable': true,
+        'authenticated': true,
+        'latency_ms': 64.2,
+        'balance_summary': {'BRL': 12500.0, 'BTC': 0.05},
+        'geo_restricted': false,
+        'message': 'Foxbit conectada',
       });
-      expect(testRes.provider, 'binance');
-      expect(testRes.mode, BrokerMode.binanceTestnet);
-      expect(testRes.reachable, isFalse);
-      expect(testRes.authenticated, isFalse);
-      expect(testRes.latencyMs, 145.6);
-      expect(testRes.balanceSummary['USDT'], 1250.5);
-      expect(testRes.geoRestricted, isTrue);
+      expect(testRes.provider, 'foxbit');
+      expect(testRes.mode, BrokerMode.foxbitLive);
+      expect(testRes.reachable, isTrue);
+      expect(testRes.authenticated, isTrue);
+      expect(testRes.latencyMs, 64.2);
+      expect(testRes.balanceSummary['BRL'], 12500.0);
+      expect(testRes.geoRestricted, isFalse);
     });
 
-    test('ApiClient broker endpoints send expected requests and parse responses', () async {
+    test('ApiClient broker endpoints send expected requests for 8 Brazil-first providers', () async {
       final calls = <String>[];
       final mockHttp = MockClient((req) async {
         calls.add('${req.method} ${req.url.path}${req.url.hasQuery ? '?${req.url.query}' : ''}');
@@ -105,15 +116,25 @@ void main() {
           return http.Response(
             jsonEncode([
               {
-                'provider': 'binance',
-                'display_name': 'Binance',
-                'modes': ['binance_testnet', 'binance_live'],
+                'provider': 'toro',
+                'display_name': 'Toro',
+                'modes': ['toro_demo', 'toro_live'],
+                'supported_markets': ['b3_stock'],
+                'configured_testnet': false,
+                'configured_live': false,
+                'requires_passphrase': false,
+                'notes': 'Toro MT5',
+              },
+              {
+                'provider': 'mercadobitcoin',
+                'display_name': 'Mercado Bitcoin',
+                'modes': ['mercadobitcoin_live'],
                 'supported_markets': ['crypto'],
                 'configured_testnet': false,
                 'configured_live': false,
                 'requires_passphrase': false,
-                'notes': 'Binance Spot',
-              }
+                'notes': 'MB v4',
+              },
             ]),
             200,
           );
@@ -154,19 +175,19 @@ void main() {
             200,
           );
         }
-        if (req.method == 'POST' && req.url.path == '/api/brokers/okx/test') {
+        if (req.method == 'POST' && req.url.path == '/api/brokers/toro/test') {
           final body = jsonDecode(req.body) as Map<String, dynamic>;
-          expect(body['mode'], 'okx_demo');
+          expect(body['mode'], 'toro_demo');
           return http.Response(
             jsonEncode({
-              'provider': 'okx',
-              'mode': 'okx_demo',
+              'provider': 'toro',
+              'mode': 'toro_demo',
               'reachable': true,
               'authenticated': true,
-              'latency_ms': 87.2,
-              'balance_summary': {'USDT': 5000.0},
+              'latency_ms': 48.0,
+              'balance_summary': {'BRL': 50000.0},
               'geo_restricted': false,
-              'message': 'OKX conectado',
+              'message': 'Toro MT5 conectado',
             }),
             200,
           );
@@ -183,7 +204,7 @@ void main() {
       addTearDown(client.dispose);
 
       final brokers = await client.getBrokers();
-      expect(brokers.single.provider, 'binance');
+      expect(brokers.map((b) => b.provider).toList(), ['toro', 'mercadobitcoin']);
 
       final saved = await client.saveBrokerCredentials(
         'okx',
@@ -196,9 +217,9 @@ void main() {
       );
       expect(saved.configuredTestnet, isTrue);
 
-      final tested = await client.testBrokerConnection('okx', BrokerMode.okxDemo);
+      final tested = await client.testBrokerConnection('toro', BrokerMode.toroDemo);
       expect(tested.authenticated, isTrue);
-      expect(tested.balanceSummary['USDT'], 5000.0);
+      expect(tested.balanceSummary['BRL'], 50000.0);
 
       final deleted = await client.deleteBrokerCredentials('okx', isTestnet: true);
       expect(deleted.configuredTestnet, isFalse);
@@ -206,15 +227,53 @@ void main() {
       expect(calls, [
         'GET /api/brokers',
         'PUT /api/brokers/okx/credentials',
-        'POST /api/brokers/okx/test',
+        'POST /api/brokers/toro/test',
         'DELETE /api/brokers/okx/credentials?is_testnet=true',
       ]);
     });
   });
 
-  group('SettingsScreen Broker Vault & 10 Modes UI', () {
+  group('B3 Stocks & Brazilian Brokers UI (Wave 7)', () {
     testWidgets(
-      'Renders all 10 broker modes, vault card, OKX passphrase toggle, and connection test on Tab S8+ landscape (1280x800)',
+      'MarketTradeScreen filters B3 (Brasil) stocks PETR4, VALE3, ITUB4, BOVA11 without overflow',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final controller = TraderController(
+          secureStore: InMemorySecureStore(),
+          initialDemoMode: true,
+          enablePersistence: false,
+          enableTimers: false,
+        );
+        addTearDown(controller.dispose);
+        await controller.refreshAll();
+
+        await tester.pumpWidget(AiTraderApp(controller: controller));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Mercado & Ordens'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('B3 (Brasil)'), findsWidgets);
+        await tester.tap(find.text('B3 (Brasil)').first);
+        await tester.pumpAndSettle();
+
+        expect(find.text('PETR4'), findsOneWidget);
+        expect(find.text('VALE3'), findsOneWidget);
+        expect(find.text('ITUB4'), findsOneWidget);
+        expect(find.text('BOVA11'), findsOneWidget);
+        expect(find.text('ETH/USDT'), findsNothing);
+
+        await tester.tap(find.text('PETR4'));
+        await tester.pumpAndSettle();
+        expect(find.text('Boleta de Ordem Manual — PETR4'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'SettingsScreen renders 8 Brazil-first providers, adaptive labels (Toro/B3 MT5/Mercado Bitcoin/Foxbit/OKX), 14 broker modes & double confirmation on Tab S8+ landscape (1280x800)',
       (WidgetTester tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -238,15 +297,39 @@ void main() {
           find.text('Integração com Corretoras (Cofre AES-256)'),
           findsOneWidget,
         );
-        expect(find.text('Binance'), findsWidgets);
-        expect(find.text('Bybit'), findsOneWidget);
-        expect(find.text('OKX'), findsOneWidget);
-        expect(find.text('Kraken'), findsOneWidget);
-        expect(find.text('Alpaca'), findsOneWidget);
+        for (final label in [
+          'Toro',
+          'Clear/Rico/XP (MT5)',
+          'Mercado Bitcoin',
+          'Foxbit',
+          'Binance',
+          'OKX',
+          'Bybit',
+          'Kraken',
+        ]) {
+          expect(find.text(label), findsWidgets);
+        }
 
-        // Binance selected initially -> Passphrase field hidden, masked testnet key shown
+        // Toro selected initially -> adaptive MT5 Bridge labels
+        expect(find.text('Bridge Token'), findsOneWidget);
+        expect(find.text('Bridge Secret'), findsOneWidget);
+        expect(find.text('URL do Bridge MT5'), findsOneWidget);
         expect(find.byKey(const Key('broker_passphrase_field')), findsNothing);
-        expect(find.textContaining('demo****8891'), findsOneWidget);
+
+        // Switch to Mercado Bitcoin -> Login API v4 / Password API v4 labels
+        await tester.ensureVisible(find.text('Mercado Bitcoin'));
+        await tester.tap(find.text('Mercado Bitcoin'));
+        await tester.pumpAndSettle();
+        expect(find.text('Login API v4'), findsOneWidget);
+        expect(find.text('Password API v4'), findsOneWidget);
+        expect(find.byKey(const Key('broker_passphrase_field')), findsNothing);
+
+        // Switch to Foxbit -> API Key / API Secret
+        await tester.ensureVisible(find.text('Foxbit'));
+        await tester.tap(find.text('Foxbit'));
+        await tester.pumpAndSettle();
+        expect(find.text('API Key'), findsOneWidget);
+        expect(find.text('API Secret'), findsOneWidget);
 
         // Switch to OKX -> Passphrase field becomes visible
         await tester.ensureVisible(find.text('OKX'));
@@ -284,7 +367,7 @@ void main() {
         expect(find.textContaining('ms'), findsWidgets);
         expect(find.textContaining('USDT:'), findsOneWidget);
 
-        // Open broker mode dropdown and verify all 10 modes exist
+        // Open broker mode dropdown and verify all 14 modes exist
         final dropdown = find.byKey(const Key('broker_mode_dropdown'));
         await tester.ensureVisible(dropdown);
         await tester.tap(dropdown);
@@ -292,23 +375,27 @@ void main() {
 
         for (final label in [
           'Paper',
+          'Toro Demo (MT5)',
+          'Toro Live (MT5)',
+          'Clear/Rico/XP Demo (MT5)',
+          'Clear/Rico/XP Live (MT5)',
+          'Mercado Bitcoin Live',
+          'Foxbit Live',
           'Binance Testnet',
           'Binance Live',
-          'Bybit Testnet',
-          'Bybit Live',
           'OKX Demo',
           'OKX Live',
+          'Bybit Testnet',
+          'Bybit Live',
           'Kraken Live',
-          'Alpaca Paper',
-          'Alpaca Live',
         ]) {
           expect(find.text(label), findsWidgets);
         }
 
         // Select a *_live mode -> triggers first confirmation dialog
-        await tester.tap(find.text('Binance Live').last);
+        await tester.tap(find.text('Toro Live (MT5)').last);
         await tester.pumpAndSettle();
-        expect(find.text('Selecionar Binance Live?'), findsOneWidget);
+        expect(find.text('Selecionar Toro Live (MT5)?'), findsOneWidget);
         await tester.tap(find.text('Prosseguir para Modo LIVE'));
         await tester.pumpAndSettle();
 

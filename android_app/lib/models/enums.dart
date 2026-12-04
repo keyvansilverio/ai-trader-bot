@@ -1,5 +1,6 @@
 enum MarketType {
   crypto('crypto', 'Cripto'),
+  b3Stock('b3_stock', 'B3 (Brasil)'),
   usStock('us_stock', 'Ações EUA');
 
   const MarketType(this.apiValue, this.labelPt);
@@ -52,15 +53,19 @@ enum SignalAction {
 
 enum BrokerMode {
   paper('paper', 'PAPER', 'Paper'),
+  toroDemo('toro_demo', 'TORO DEMO', 'Toro Demo (MT5)'),
+  toroLive('toro_live', 'TORO LIVE', 'Toro Live (MT5)'),
+  b3Mt5Demo('b3_mt5_demo', 'B3 MT5 DEMO', 'Clear/Rico/XP Demo (MT5)'),
+  b3Mt5Live('b3_mt5_live', 'B3 MT5 LIVE', 'Clear/Rico/XP Live (MT5)'),
+  mercadobitcoinLive('mercadobitcoin_live', 'MB LIVE', 'Mercado Bitcoin Live'),
+  foxbitLive('foxbit_live', 'FOXBIT LIVE', 'Foxbit Live'),
   binanceTestnet('binance_testnet', 'BINANCE TESTNET', 'Binance Testnet'),
   binanceLive('binance_live', 'BINANCE LIVE', 'Binance Live'),
-  bybitTestnet('bybit_testnet', 'BYBIT TESTNET', 'Bybit Testnet'),
-  bybitLive('bybit_live', 'BYBIT LIVE', 'Bybit Live'),
   okxDemo('okx_demo', 'OKX DEMO', 'OKX Demo'),
   okxLive('okx_live', 'OKX LIVE', 'OKX Live'),
-  krakenLive('kraken_live', 'KRAKEN LIVE', 'Kraken Live'),
-  alpacaPaper('alpaca_paper', 'ALPACA PAPER', 'Alpaca Paper'),
-  alpacaLive('alpaca_live', 'ALPACA LIVE', 'Alpaca Live');
+  bybitTestnet('bybit_testnet', 'BYBIT TESTNET', 'Bybit Testnet'),
+  bybitLive('bybit_live', 'BYBIT LIVE', 'Bybit Live'),
+  krakenLive('kraken_live', 'KRAKEN LIVE', 'Kraken Live');
 
   const BrokerMode(this.apiValue, this.shortBadge, this.labelPt);
 
@@ -69,17 +74,21 @@ enum BrokerMode {
   final String labelPt;
 
   bool get isLive =>
+      this == BrokerMode.toroLive ||
+      this == BrokerMode.b3Mt5Live ||
+      this == BrokerMode.mercadobitcoinLive ||
+      this == BrokerMode.foxbitLive ||
       this == BrokerMode.binanceLive ||
-      this == BrokerMode.bybitLive ||
       this == BrokerMode.okxLive ||
-      this == BrokerMode.krakenLive ||
-      this == BrokerMode.alpacaLive;
+      this == BrokerMode.bybitLive ||
+      this == BrokerMode.krakenLive;
 
   bool get isTestnetOrDemo =>
+      this == BrokerMode.toroDemo ||
+      this == BrokerMode.b3Mt5Demo ||
       this == BrokerMode.binanceTestnet ||
-      this == BrokerMode.bybitTestnet ||
       this == BrokerMode.okxDemo ||
-      this == BrokerMode.alpacaPaper;
+      this == BrokerMode.bybitTestnet;
 
   static BrokerMode fromApi(String? value) {
     return BrokerMode.values.firstWhere(

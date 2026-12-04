@@ -219,7 +219,7 @@ class _WatchlistCard extends StatelessWidget {
           children: [
             const TerminalSectionHeader(
               title: 'Watchlist Multi-Mercado',
-              subtitle: 'Cripto (24/7) e Ações EUA em tempo real',
+              subtitle: 'Cripto (24/7), B3 (Brasil) e Ações EUA em tempo real',
             ),
             const SizedBox(height: 12),
             Wrap(
@@ -235,6 +235,11 @@ class _WatchlistCard extends StatelessWidget {
                   label: const Text('Cripto'),
                   selected: marketFilter == MarketType.crypto,
                   onSelected: (_) => onFilterChanged(MarketType.crypto),
+                ),
+                ChoiceChip(
+                  label: const Text('B3 (Brasil)'),
+                  selected: marketFilter == MarketType.b3Stock,
+                  onSelected: (_) => onFilterChanged(MarketType.b3Stock),
                 ),
                 ChoiceChip(
                   label: const Text('Ações EUA'),

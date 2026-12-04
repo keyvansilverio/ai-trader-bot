@@ -318,6 +318,11 @@ class _TopStatusBar extends StatelessWidget {
                   StatusPill(
                     label: broker.shortBadge,
                     color: brokerColor,
+                    icon: broker.isLive
+                        ? Icons.bolt
+                        : (broker.isTestnetOrDemo
+                            ? Icons.science_outlined
+                            : null),
                     compact: compact,
                   ),
                   const SizedBox(width: 12),

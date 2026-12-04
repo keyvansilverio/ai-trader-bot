@@ -8,6 +8,41 @@ import 'status_badges.dart';
 
 const List<BrokerInfo> kFallbackBrokers = [
   BrokerInfo(
+    provider: 'toro',
+    displayName: 'Toro',
+    modes: [BrokerMode.toroDemo, BrokerMode.toroLive],
+    supportedMarkets: [MarketType.b3Stock],
+    requiresPassphrase: false,
+    notes:
+        'Toro Investimentos (B3 Brasil) via Bridge MetaTrader 5 gratuito com corretagem zero.',
+  ),
+  BrokerInfo(
+    provider: 'b3_mt5',
+    displayName: 'Clear/Rico/XP (MT5)',
+    modes: [BrokerMode.b3Mt5Demo, BrokerMode.b3Mt5Live],
+    supportedMarkets: [MarketType.b3Stock],
+    requiresPassphrase: false,
+    notes: 'Clear, Rico, XP ou Genial na B3 via Bridge MetaTrader 5 gratuito.',
+  ),
+  BrokerInfo(
+    provider: 'mercadobitcoin',
+    displayName: 'Mercado Bitcoin',
+    modes: [BrokerMode.mercadobitcoinLive],
+    supportedMarkets: [MarketType.crypto],
+    baseUrlLive: 'https://api.mercadobitcoin.net/api/v4',
+    requiresPassphrase: false,
+    notes: 'Exchange brasileira (API v4): opera pares em BRL via Login/Password API v4.',
+  ),
+  BrokerInfo(
+    provider: 'foxbit',
+    displayName: 'Foxbit',
+    modes: [BrokerMode.foxbitLive],
+    supportedMarkets: [MarketType.crypto],
+    baseUrlLive: 'https://api.foxbit.com.br/rest/v3',
+    requiresPassphrase: false,
+    notes: 'Exchange brasileira (API v3): opera pares em BRL via API Key e Secret.',
+  ),
+  BrokerInfo(
     provider: 'binance',
     displayName: 'Binance',
     modes: [BrokerMode.binanceTestnet, BrokerMode.binanceLive],
@@ -17,16 +52,6 @@ const List<BrokerInfo> kFallbackBrokers = [
     requiresPassphrase: false,
     notes:
         'Spot Testnet, Global ou Binance.US (use URL Base https://api.binance.us se necessário).',
-  ),
-  BrokerInfo(
-    provider: 'bybit',
-    displayName: 'Bybit',
-    modes: [BrokerMode.bybitTestnet, BrokerMode.bybitLive],
-    supportedMarkets: [MarketType.crypto],
-    baseUrlTestnet: 'https://api-testnet.bybit.com',
-    baseUrlLive: 'https://api.bybit.com',
-    requiresPassphrase: false,
-    notes: 'Bybit V5 Unified Spot (Testnet e Live).',
   ),
   BrokerInfo(
     provider: 'okx',
@@ -39,6 +64,16 @@ const List<BrokerInfo> kFallbackBrokers = [
     notes: 'OKX V5 Spot exige API Key, Secret e Passphrase.',
   ),
   BrokerInfo(
+    provider: 'bybit',
+    displayName: 'Bybit',
+    modes: [BrokerMode.bybitTestnet, BrokerMode.bybitLive],
+    supportedMarkets: [MarketType.crypto],
+    baseUrlTestnet: 'https://api-testnet.bybit.com',
+    baseUrlLive: 'https://api.bybit.com',
+    requiresPassphrase: false,
+    notes: 'Bybit V5 Unified Spot (Testnet e Live).',
+  ),
+  BrokerInfo(
     provider: 'kraken',
     displayName: 'Kraken',
     modes: [BrokerMode.krakenLive],
@@ -46,16 +81,6 @@ const List<BrokerInfo> kFallbackBrokers = [
     baseUrlLive: 'https://api.kraken.com',
     requiresPassphrase: false,
     notes: 'Kraken Spot opera apenas em modo Live (sem Testnet oficial).',
-  ),
-  BrokerInfo(
-    provider: 'alpaca',
-    displayName: 'Alpaca',
-    modes: [BrokerMode.alpacaPaper, BrokerMode.alpacaLive],
-    supportedMarkets: [MarketType.usStock, MarketType.crypto],
-    baseUrlTestnet: 'https://paper-api.alpaca.markets',
-    baseUrlLive: 'https://api.alpaca.markets',
-    requiresPassphrase: false,
-    notes: 'Ações EUA e Cripto (Paper e Live).',
   ),
 ];
 
@@ -69,7 +94,7 @@ class BrokerVaultCard extends StatefulWidget {
 }
 
 class _BrokerVaultCardState extends State<BrokerVaultCard> {
-  String _selectedProvider = 'binance';
+  String _selectedProvider = 'toro';
   bool _isTestnet = true;
   bool _obscureSecret = true;
   bool _obscurePassphrase = true;
@@ -430,9 +455,9 @@ class _BrokerVaultCardState extends State<BrokerVaultCard> {
                     color: TerminalColors.warning.withValues(alpha: 0.45),
                   ),
                 ),
-                child: const Text(
-                  'Kraken opera exclusivamente em modo Live (Real).',
-                  style: TextStyle(
+                child: Text(
+                  '${info.displayName} opera exclusivamente em modo Live (Real).',
+                  style: const TextStyle(
                     color: TerminalColors.warning,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -443,10 +468,10 @@ class _BrokerVaultCardState extends State<BrokerVaultCard> {
             TextField(
               key: const Key('broker_api_key_field'),
               controller: _apiKeyCtrl,
-              decoration: const InputDecoration(
-                labelText: 'API Key',
-                hintText: 'Cole sua API Key da corretora',
-                prefixIcon: Icon(Icons.vpn_key_outlined),
+              decoration: InputDecoration(
+                labelText: _apiKeyLabel(info.provider),
+                hintText: _apiKeyHint(info.provider),
+                prefixIcon: const Icon(Icons.vpn_key_outlined),
               ),
             ),
             const SizedBox(height: 10),
@@ -455,7 +480,7 @@ class _BrokerVaultCardState extends State<BrokerVaultCard> {
               controller: _apiSecretCtrl,
               obscureText: _obscureSecret,
               decoration: InputDecoration(
-                labelText: 'API Secret',
+                labelText: _apiSecretLabel(info.provider),
                 hintText: 'Nunca exibida após salvamento no cofre',
                 prefixIcon: const Icon(Icons.lock_outline),
                 suffixIcon: IconButton(
@@ -495,10 +520,10 @@ class _BrokerVaultCardState extends State<BrokerVaultCard> {
               key: const Key('broker_base_url_field'),
               controller: _baseUrlCtrl,
               decoration: InputDecoration(
-                labelText: 'URL Base Opcional',
-                hintText: defaultUrlHint != null
-                    ? 'Ex: https://api.binance.us (padrão: $defaultUrlHint)'
-                    : 'Ex: https://api.binance.us',
+                labelText: _baseUrlLabel(info.provider),
+                hintText: _baseUrlHint(info.provider, defaultUrlHint),
+                helperText: _baseUrlHelper(info.provider),
+                helperMaxLines: 2,
                 prefixIcon: const Icon(Icons.link),
               ),
             ),
@@ -556,6 +581,43 @@ class _BrokerVaultCardState extends State<BrokerVaultCard> {
       ),
     );
   }
+
+  String _apiKeyLabel(String provider) => switch (provider) {
+        'toro' || 'b3_mt5' => 'Bridge Token',
+        'mercadobitcoin' => 'Login API v4',
+        _ => 'API Key',
+      };
+
+  String _apiKeyHint(String provider) => switch (provider) {
+        'toro' || 'b3_mt5' => 'Token Bearer configurado no Bridge MT5',
+        'mercadobitcoin' => 'ID/Login da conta API v4 do Mercado Bitcoin',
+        _ => 'Cole sua API Key da corretora',
+      };
+
+  String _apiSecretLabel(String provider) => switch (provider) {
+        'toro' || 'b3_mt5' => 'Bridge Secret',
+        'mercadobitcoin' => 'Password API v4',
+        _ => 'API Secret',
+      };
+
+  String _baseUrlLabel(String provider) => switch (provider) {
+        'toro' || 'b3_mt5' => 'URL do Bridge MT5',
+        _ => 'URL Base Opcional',
+      };
+
+  String _baseUrlHint(String provider, String? defaultUrlHint) =>
+      switch (provider) {
+        'toro' || 'b3_mt5' => 'Ex: https://mt5.seudominio.com (ou http://100.x.x.x:8090)',
+        _ => defaultUrlHint != null
+            ? 'Ex: https://api.binance.us (padrão: $defaultUrlHint)'
+            : 'Ex: https://api.binance.us',
+      };
+
+  String? _baseUrlHelper(String provider) => switch (provider) {
+        'toro' || 'b3_mt5' =>
+          'URL do serviço mt5_bridge conectado ao MetaTrader 5 (Toro / Clear / Rico / XP / Genial).',
+        _ => null,
+      };
 }
 
 class _MiniVaultTag extends StatelessWidget {
@@ -630,7 +692,7 @@ class _BrokerTestResultPanel extends StatelessWidget {
                   SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Restrição Geográfica Detectada (HTTP 451 / 403): o IP atual do servidor está bloqueado pela corretora. Use OKX, Kraken, Alpaca, Binance.US ou execute o backend localmente no Brasil.',
+                      'Restrição Geográfica Detectada (HTTP 451 / 403): o IP atual do servidor está bloqueado pela corretora. Use Toro/B3 MT5, Mercado Bitcoin, Foxbit, OKX, Kraken, Binance.US ou execute o backend localmente no Brasil.',
                       style: TextStyle(
                         color: TerminalColors.loss,
                         fontSize: 12,
