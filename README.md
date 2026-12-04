@@ -8,7 +8,7 @@ Inspirado no [HKUDS/AI-Trader](https://github.com/HKUDS/AI-Trader), combinando i
 >
 > Este software é fornecido para fins **educacionais, de pesquisa e simulação (Paper Trading)**. Operações algorítmicas e automatizadas em mercados de criptomoedas e renda variável envolvem **risco substancial de perda financeira**, incluindo perda total do capital. Resultados passados em backtests ou paper trading **não garantem** retornos futuros.
 >
-> - **Modo Simulado por Padrão**: O sistema inicia com `DEFAULT_BROKER=paper` e `LIVE_TRADING_ENABLED=false`. Ordens reais (`binance_live`, `alpaca_live`) ficam **bloqueadas** por padrão.
+> - **Modo Simulado por Padrão**: O sistema inicia com `DEFAULT_BROKER=paper` e `LIVE_TRADING_ENABLED=false`. Ordens reais (`binance_live`, `bybit_live`, `okx_live`, `kraken_live`, `alpaca_live`) ficam **bloqueadas** por padrão.
 > - **Sem Recomendação Financeira**: Sinais gerados pelos agentes técnicos ou por modelos LLM não constituem recomendação de investimento. Você é integralmente responsável por quaisquer ordens enviadas com fundos reais.
 
 ---
@@ -33,7 +33,7 @@ Antes de qualquer ordem chegar à corretora, o `RiskGuardian` (`backend/app/risk
 - **Dimensionamento com ATR e Risco/Retorno**: calcula tamanho de posição adaptado à volatilidade (ATR), Stop-Loss, Take-Profit (mínimo `1.8:1` R:R) e Trailing Stop com High-Water Mark.
 
 ### 3. Mercados, Dados e Backtesting
-- **Cripto (`crypto`)**: pares como `BTC/USDT`, `ETH/USDT`, `SOL/USDT` via REST público da Binance com fallback automático para Hyperliquid, cache TTL e cooldown em HTTP 429/5xx.
+- **Cripto (`crypto`)**: pares como `BTC/USDT`, `ETH/USDT`, `SOL/USDT` via REST público da Binance (`api.binance.com` com fallback automático para `data-api.binance.vision` e Hyperliquid em caso de geo-restrição HTTP 451 ou indisponibilidade), cache TTL e cooldown em HTTP 429/5xx.
 - **Ações EUA (`us_stock`)**: tickers como `AAPL`, `NVDA`, `MSFT`, `SPY` via `yfinance` com fallback opcional para Alpha Vantage (`ALPHA_VANTAGE_API_KEY`).
 - **Backtest Lab (`POST /api/backtest`)**: simula exatamente a mesma cadeia `Indicadores -> SignalAggregator -> RiskGuardian -> Taxas/Slippage -> SL/TP` sobre dados históricos, retornando retorno total, Sharpe, win rate, profit factor, max drawdown e curva de patrimônio.
 
@@ -83,7 +83,7 @@ flowchart TD
         Engine --> Agents["Agentes (Trend, MeanReversion, Breakout, LLM opcional)"]
         Agents --> Aggregator["SignalAggregator (Consenso)"]
         Aggregator --> Guardian["RiskGuardian (Veto e ATR)"]
-        Guardian --> Broker["BrokerAdapter (Paper / Binance / Alpaca)"]
+        Guardian --> Broker["BrokerAdapter (Paper / Binance / Bybit / OKX / Kraken / Alpaca)"]
         Broker --> DB["Database (SQLite WAL)"]
         Engine --> DB
         Backtester --> PriceFetcher
@@ -131,8 +131,8 @@ ai-trader-bot/
 │   ├── app/
 │   │   ├── agents/          # Trend, MeanReversion, Breakout, LLM, Consensus
 │   │   ├── api/             # FastAPI deps (Bearer auth) e rotas REST + WS /ws/live
-│   │   ├── brokers/         # PaperBroker, BinanceBroker, AlpacaBroker, factory
-│   │   ├── core/            # Settings (.env), watchlist padrão, taxas e slippage
+│   │   ├── brokers/         # Paper, Binance, Bybit, OKX, Kraken, Alpaca e factory
+│   │   ├── core/            # Settings (.env), cofre AES-256-GCM, watchlist, taxas e slippage
 │   │   ├── db/              # SQLite WAL thread-safe + normalização de símbolos
 │   │   ├── engine/          # TradingEngine (loop + SL/TP) e BacktestRunner
 │   │   ├── market/          # PriceFetcher (Binance/Hyperliquid + yfinance/AlphaVantage)
@@ -331,35 +331,41 @@ Por padrão no `.env.example`, `APP_API_TOKEN=` fica vazio em `APP_ENV=developme
 2. Em modo `production`, `/docs`, `/redoc` e `/openapi.json` são desativados automaticamente, todas as rotas `/api/*` (exceto `/api/health`, `/health/live` e `/health/ready`) exigem `Authorization: Bearer <APP_API_TOKEN>`, e o WebSocket `/ws/live` exige `?token=<APP_API_TOKEN>` (ou header Bearer).
 3. Informe o mesmo token na tela **Configurações** do app Android (o app salva no Android Keystore).
 
-### Como Ativar Binance Testnet (`binance_testnet`)
-1. Crie chaves de API na [Binance Spot Testnet](https://testnet.binance.vision/).
-2. Configure no `.env`:
-   ```env
-   DEFAULT_BROKER=binance_testnet
-   BINANCE_API_KEY=sua_chave_testnet
-   BINANCE_API_SECRET=seu_segredo_testnet
-   BINANCE_TESTNET=true
-   ```
-3. Reinicie o backend ou selecione **Binance Testnet** em **Configurações** no app.
+### Corretoras Suportadas e Cofre Criptografado AES-256-GCM
 
-### Como Ativar Alpaca Paper (`alpaca_paper`)
-1. Crie uma conta Paper Trading na [Alpaca](https://app.alpaca.markets/) e gere suas chaves Paper.
-2. Configure no `.env`:
-   ```env
-   DEFAULT_BROKER=alpaca_paper
-   ALPACA_API_KEY=sua_chave_paper
-   ALPACA_API_SECRET=seu_segredo_paper
-   ALPACA_PAPER=true
-   ```
-3. Reinicie o backend ou selecione **Alpaca Paper** em **Configurações** no app.
+O backend suporta **10 modos de corretora** cobrindo simulação, Testnet/Demo e operação real em Cripto e Ações Americanas:
 
-### Como Ativar Live Trading (`binance_live` / `alpaca_live` — Opt-In Duplo)
-Por segurança, o sistema implementa uma **trava dupla obrigatória** para impedir acionamento acidental com dinheiro real:
+| Corretora | Modos (`BrokerMode`) | Mercados | Observações |
+|---|---|---|---|
+| **Paper Trading** | `paper` | `crypto`, `us_stock` | Simulação local padrão sem risco financeiro. |
+| **Binance Spot / Testnet / US** | `binance_testnet`, `binance_live` | `crypto` | HMAC-SHA256, sync de relógio, `LOT_SIZE`/`minNotional`, URL base opcional (ex.: `https://api.binance.us`). |
+| **Bybit V5** | `bybit_testnet`, `bybit_live` | `crypto` | API Spot V5 (`api-testnet.bybit.com` / `api.bybit.com`) com detecção automática de geo-restrição (HTTP 403/451). |
+| **OKX V5 Demo / Live** | `okx_demo`, `okx_live` | `crypto` | API V5 (`www.okx.com`) com header `x-simulated-trading: 1` no modo Demo; requer `Passphrase`. |
+| **Kraken Spot** | `kraken_live` | `crypto` | API Spot (`api.kraken.com`, HMAC-SHA512); possui apenas ambiente Live (sujeito à trava dupla). |
+| **Alpaca** | `alpaca_paper`, `alpaca_live` | `us_stock`, `crypto` | Suporta ações dos EUA e pares cripto (`BTC/USD`, etc.) via Paper (`paper-api.alpaca.markets`) ou Live. |
+
+#### Configurar e Testar Chaves pelo Samsung Tab S8+ (Cofre AES-256)
+Não é necessário editar arquivos `.env` manualmente para trocar ou testar credenciais de corretoras:
+1. No servidor (`.env`), defina uma chave mestra forte em `CREDENTIALS_ENCRYPTION_KEY` (ex.: `openssl rand -hex 32`; caso omitida em dev, o backend usa derivação a partir de `APP_API_TOKEN` ou segredo efêmero em memória — em produção na OCI defina `CREDENTIALS_ENCRYPTION_KEY` no `.env` para persistir o cofre entre reinícios).
+2. No aplicativo do **Samsung Tab S8+**, abra a aba **Configurações** e acesse o card **Integração com Corretoras (Cofre AES-256)**:
+   - Selecione a corretora desejada (**Binance**, **Bybit**, **OKX**, **Kraken** ou **Alpaca**). O badge indica se há chave salva (`Testnet OK` / `Live OK`) e exibe apenas a versão mascarada da chave (segredos e passphrases nunca são retornados pela API).
+   - Alterne entre **Testnet / Demo** e **Live (Real)** (Kraken opera apenas em Live).
+   - Preencha **API Key**, **API Secret**, **Passphrase** (exibida automaticamente para **OKX**) e, se desejar, uma **URL Base Opcional** (como `https://api.binance.us`).
+   - Toque em **Salvar Chaves** para criptografar os segredos via **AES-256-GCM** (PBKDF2-HMAC-SHA256 com 200.000 iterações) no SQLite e recarregar o motor automaticamente, **Testar Corretora** para verificar conectividade, latência em ms, autenticação e saldos, ou **Remover Chaves** para apagar as credenciais do cofre.
+3. Para selecionar o modo ativo do bot, utilize o seletor de corretora em **Configurações** (`Paper`, `Binance Testnet`, `Bybit Testnet`, `OKX Demo`, `Alpaca Paper` ou os modos `*_live`).
+
+> **Comportamento de Geo-Restrição na OCI (`us-ashburn-1` / EUA):**
+> A VM Always Free da Oracle Cloud fica nos EUA (`us-ashburn-1`), onde a API global da Binance (`api.binance.com` e `testnet.binance.vision`) e alguns endpoints globais podem retornar **HTTP 451** (ou HTTP 403) por restrição geográfica de IP americano:
+> - **Na OCI (EUA):** cotações públicas cripto continuam funcionando normalmente via fallback automático para **`data-api.binance.vision`** (e Hyperliquid), enquanto **OKX (`okx_demo` / `okx_live`)**, **Kraken (`kraken_live`)**, **Alpaca (`alpaca_paper` / `alpaca_live`)** e **Binance.US** (`https://api.binance.us` na URL base opcional) operam diretamente a partir da OCI. O teste de conexão detecta HTTP 451/403 e sinaliza `geo_restricted: true` com banner explicativo no tablet.
+> - **No Brasil / Backend Local:** a **Binance global e Binance Spot Testnet** (`api.binance.com` / `testnet.binance.vision`) funcionam diretamente sem restrição geográfica ao rodar o backend localmente no Mac ou em servidor fora dos EUA.
+
+### Como Ativar Live Trading (`*_live` — Opt-In Duplo)
+Por segurança, o sistema implementa uma **trava dupla obrigatória** para impedir acionamento acidental com dinheiro real em qualquer dos 5 modos reais (`binance_live`, `bybit_live`, `okx_live`, `kraken_live`, `alpaca_live`):
 1. **Lado do Servidor (`.env`)**: você deve definir explicitamente:
    ```env
    LIVE_TRADING_ENABLED=true
    ```
-   Além das chaves reais correspondentes (`BINANCE_API_KEY`/`BINANCE_API_SECRET` com `BINANCE_TESTNET=false` ou `ALPACA_API_KEY`/`ALPACA_API_SECRET` com `ALPACA_PAPER=false`).
-2. **Lado do Cliente (`PUT /api/config` ou app Tablet)**: o payload de configuração também precisa enviar `live_trading_enabled: true` junto com `broker: "binance_live"` ou `"alpaca_live"`.
-   - Se apenas um dos lados estiver `false`, o backend recusa com **HTTP `403 Forbidden`** e o adaptador da corretora bloqueia a execução com `PermissionError`.
+   Além de possuir credenciais reais salvas no cofre AES-256-GCM (via Tab S8+) ou definidas no `.env` (`BINANCE_API_KEY`/`BINANCE_API_SECRET`, `BYBIT_API_KEY`/`BYBIT_API_SECRET`, `OKX_API_KEY`/`OKX_API_SECRET`/`OKX_PASSPHRASE`, `KRAKEN_API_KEY`/`KRAKEN_API_SECRET` ou `ALPACA_API_KEY`/`ALPACA_API_SECRET`).
+2. **Lado do Cliente (`PUT /api/config` ou app Tablet)**: o app exige **confirmação dupla** antes de enviar `live_trading_enabled: true` junto com `broker` em modo `*_live`.
+   - Se apenas um dos lados estiver `false`, o backend recusa com **HTTP `403 Forbidden`** e o adaptador da corretora bloqueia a execução de ordens com `PermissionError`.
 3. Mantenha sempre limites conservadores de `max_position_pct`, `max_daily_loss_pct`, `stop_loss_pct` e utilize o botão vermelho **KILL SWITCH** na barra superior do tablet para parar o bot e liquidar posições imediatamente em emergências.
