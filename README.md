@@ -151,6 +151,7 @@ ai-trader-bot/
 │   ├── docker/              # api.Dockerfile (multi-arch non-root) e Caddyfile (TLS + headers)
 │   └── oci/                 # Terraform Always Free + scripts (bootstrap, backup-db, smoke-test)
 ├── scripts/
+│   ├── infra                # CLI local `infra add` / `infra del` / `infra status` (OCI Always Free)
 │   ├── security-audit.sh    # Auditoria consolidada (ruff, bandit, pip-audit, pytest, flutter, checkov, trivy)
 │   └── tab-s8-emulator.sh   # Criação/execução do emulador ARM64 do Galaxy Tab S8+ (2800x1752)
 ├── docs/
@@ -212,6 +213,15 @@ docker compose -f infra/compose/docker-compose.yml down
 
 **Produção na Oracle Cloud (OCI Always Free + Caddy HTTPS automático):**
 - Consulte o guia completo em [docs/oci-always-free-deploy.md](docs/oci-always-free-deploy.md) e a stack Terraform/Compose em [`infra/oci/terraform/`](infra/oci/terraform/main.tf) e [`infra/compose/docker-compose.oci.yml`](infra/compose/docker-compose.oci.yml).
+- **Gerenciamento rápido via CLI (`infra add` / `infra del`):**
+  ```bash
+  # Instalar o comando `infra` globalmente no PATH do usuário (~/.local/bin)
+  ln -sf "$(pwd)/scripts/infra" ~/.local/bin/infra
+
+  infra add          # Cria a VM/VCN/bucket na OCI Always Free + deploy Caddy TLS & API
+  infra status       # Exibe outputs do Terraform, sessão OCI e healthcheck HTTPS
+  infra del          # Destrói toda a infraestrutura OCI (use --purge-backups se o bucket tiver objetos)
+  ```
 
 ---
 

@@ -1,0 +1,477 @@
+#!/usr/bin/env bash
+# CLI para criar, inspecionar e destruir a infraestrutura Always Free na Oracle Cloud (OCI).
+# Uso:
+#   infra add [--infra-only] [--update-ip]
+#   infra del [-y|--yes] [--purge-backups]
+#   infra status
+#   infra help
+set -euo pipefail
+
+resolve_script_dir() {
+  local src="${BASH_SOURCE[0]}"
+  while [[ -L "$src" ]]; do
+    local dir
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="${dir}/${src}"
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
+SCRIPT_DIR="$(resolve_script_dir)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+TF_DIR="${ROOT_DIR}/infra/oci/terraform"
+TFVARS_FILE="${TF_DIR}/terraform.tfvars"
+CONN_FILE="${ROOT_DIR}/.oci-connection.local"
+
+usage() {
+  cat <<'EOF'
+AI Trader Bot — Gerenciador de Infraestrutura OCI Always Free
+
+Uso:
+  infra add [--infra-only] [--update-ip]
+      Cria/atualiza a infraestrutura OCI Always Free (VCN, Security List, VM,
+      volumes e bucket) via Terraform, envia o código e sobe Caddy (HTTPS) + API.
+        --infra-only   Provisiona apenas a infraestrutura Terraform (sem deploy Docker)
+        --update-ip    Atualiza ssh_allowed_cidr em terraform.tfvars com seu IP público atual
+
+  infra del [-y|--yes] [--purge-backups]
+      Destrói toda a infraestrutura OCI gerenciada pelo Terraform.
+        -y, --yes         Não pede confirmação interativa
+        --purge-backups   Remove objetos/versões do bucket de backups antes de destruir
+
+  infra status
+      Exibe estado atual da sessão OCI, outputs do Terraform e healthcheck HTTPS.
+
+  infra help
+      Exibe esta ajuda.
+EOF
+}
+
+require_cmd() {
+  local cmd
+  for cmd in "$@"; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      echo "ERRO: comando obrigatório não encontrado: ${cmd}" >&2
+      exit 1
+    fi
+  done
+}
+
+read_tfvar() {
+  local key="$1"
+  local default_val="${2:-}"
+  if [[ ! -f "${TFVARS_FILE}" ]]; then
+    echo "${default_val}"
+    return 0
+  fi
+  local line
+  line="$(grep -E "^[[:space:]]*${key}[[:space:]]*=" "${TFVARS_FILE}" | tail -n 1 || true)"
+  if [[ -z "${line}" ]]; then
+    echo "${default_val}"
+    return 0
+  fi
+  local val
+  val="$(printf '%s' "${line}" | sed -E 's/^[^=]+=[[:space:]]*//; s/[[:space:]]*#.*$//; s/^"//; s/"$//; s/[[:space:]]+$//')"
+  echo "${val:-${default_val}}"
+}
+
+set_tfvar() {
+  local key="$1"
+  local value="$2"
+  local quoted="${3:-true}"
+  python3 - "${TFVARS_FILE}" "${key}" "${value}" "${quoted}" <<'PY'
+import pathlib, re, sys
+
+path = pathlib.Path(sys.argv[1])
+key, value, quoted = sys.argv[2], sys.argv[3], sys.argv[4] == "true"
+formatted = f'"{value}"' if quoted else value
+text = path.read_text(encoding="utf-8")
+pattern = re.compile(rf'^(\s*{re.escape(key)}\s*=\s*).*$', re.MULTILINE)
+if pattern.search(text):
+    text = pattern.sub(rf'\g<1>{formatted}', text, count=1)
+else:
+    if text and not text.endswith("\n"):
+        text += "\n"
+    text += f"{key} = {formatted}\n"
+path.write_text(text, encoding="utf-8")
+PY
+}
+
+expand_tilde() {
+  local p="$1"
+  if [[ "$p" == "~/"* ]]; then
+    echo "${HOME}/${p#~/}"
+  else
+    echo "$p"
+  fi
+}
+
+validate_oci_session() {
+  local profile auth_type region
+  profile="$(read_tfvar config_file_profile compara-food)"
+  auth_type="$(read_tfvar auth_type SecurityToken)"
+  region="$(read_tfvar region us-ashburn-1)"
+
+  if [[ "${auth_type}" == "SecurityToken" ]]; then
+    if ! oci session validate --profile "${profile}" --config-file "${HOME}/.oci/config" </dev/null >/dev/null 2>&1; then
+      echo "ERRO: Sessão OCI inválida ou expirada para o perfil '${profile}'." >&2
+      echo "Renove com:" >&2
+      echo "  oci session authenticate --region ${region} --profile-name ${profile}" >&2
+      exit 1
+    fi
+  fi
+}
+
+ensure_tfvars() {
+  if [[ ! -f "${TFVARS_FILE}" ]]; then
+    cp "${TF_DIR}/terraform.tfvars.example" "${TFVARS_FILE}"
+    echo "Arquivo ${TFVARS_FILE} criado a partir do exemplo." >&2
+    echo "Preencha 'compartment_ocid', 'region', 'config_file_profile' e 'ssh_allowed_cidr' antes de rodar 'infra add'." >&2
+    exit 1
+  fi
+}
+
+tf_output_raw() {
+  local name="$1"
+  terraform -chdir="${TF_DIR}" output -raw "${name}" 2>/dev/null || true
+}
+
+read_conn_var() {
+  local key="$1"
+  if [[ ! -f "${CONN_FILE}" ]]; then
+    return 0
+  fi
+  grep -E "^${key}=" "${CONN_FILE}" | head -n 1 | cut -d= -f2- || true
+}
+
+apply_terraform_with_capacity_fallback() {
+  local log_file
+  log_file="$(mktemp)"
+  trap 'rm -f "${log_file}"' RETURN
+
+  if terraform -chdir="${TF_DIR}" apply -auto-approve 2>&1 | tee "${log_file}"; then
+    return 0
+  fi
+
+  if ! grep -qiE 'Out of host capacity|OutOfCapacity' "${log_file}"; then
+    echo "ERRO: terraform apply falhou (não é falta de capacidade)." >&2
+    return 1
+  fi
+
+  local cur_mode
+  cur_mode="$(read_tfvar deployment_mode ampere_single)"
+  if [[ "${cur_mode}" == "ampere_single" ]]; then
+    echo "==> Sem capacidade Ampere A1 no AD atual; tentando outros Availability Domains..."
+    for ad in 0 1 2; do
+      set_tfvar availability_domain_index "${ad}" false
+      if terraform -chdir="${TF_DIR}" apply -auto-approve 2>&1 | tee "${log_file}"; then
+        return 0
+      fi
+      if ! grep -qiE 'Out of host capacity|OutOfCapacity' "${log_file}"; then
+        return 1
+      fi
+    done
+
+    echo "==> Sem capacidade Ampere A1 nos 3 ADs; aplicando fallback Always Free 'micro_single'..."
+    set_tfvar deployment_mode "micro_single" true
+  fi
+
+  for ad in 1 0 2; do
+    set_tfvar availability_domain_index "${ad}" false
+    if terraform -chdir="${TF_DIR}" apply -auto-approve 2>&1 | tee "${log_file}"; then
+      return 0
+    fi
+    if ! grep -qiE 'Out of host capacity|OutOfCapacity' "${log_file}"; then
+      return 1
+    fi
+  done
+
+  echo "ERRO: Sem capacidade Always Free disponível nos 3 ADs." >&2
+  return 1
+}
+
+cmd_add() {
+  local infra_only=false
+  local update_ip=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --infra-only) infra_only=true ;;
+      --update-ip) update_ip=true ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "Opção desconhecida para 'infra add': $1" >&2; usage; exit 1 ;;
+    esac
+    shift
+  done
+
+  require_cmd terraform oci ssh rsync openssl curl python3
+  ensure_tfvars
+  validate_oci_session
+
+  if [[ "${update_ip}" == "true" ]]; then
+    local my_ip
+    my_ip="$(curl -fsS --max-time 8 https://api.ipify.org)"
+    echo "==> Atualizando ssh_allowed_cidr para ${my_ip}/32..."
+    set_tfvar ssh_allowed_cidr "${my_ip}/32" true
+  fi
+
+  echo "==> Inicializando e provisionando infraestrutura OCI Always Free (Terraform)..."
+  terraform -chdir="${TF_DIR}" init -input=false
+  apply_terraform_with_capacity_fallback
+
+  local public_ip mode ad bucket
+  public_ip="$(tf_output_raw app_public_ip)"
+  mode="$(tf_output_raw deployment_mode)"
+  ad="$(tf_output_raw availability_domain)"
+  bucket="$(tf_output_raw backup_bucket_name)"
+
+  echo ""
+  echo "Infraestrutura OCI provisionada:"
+  echo "  IP Público:      ${public_ip}"
+  echo "  Modo AlwaysFree: ${mode}"
+  echo "  Availability AD: ${ad}"
+  echo "  Bucket Backups:  ${bucket}"
+
+  if [[ "${infra_only}" == "true" ]]; then
+    echo "==> --infra-only ativo; encerrando após Terraform."
+    exit 0
+  fi
+
+  local ssh_pub ssh_key
+  ssh_pub="$(expand_tilde "$(read_tfvar ssh_public_key_path ~/.ssh/id_ed25519.pub)")"
+  ssh_key="${ssh_pub%.pub}"
+  if [[ ! -f "${ssh_key}" ]]; then
+    echo "ERRO: chave privada SSH não encontrada em ${ssh_key}" >&2
+    exit 1
+  fi
+
+  echo "==> Aguardando SSH em ubuntu@${public_ip}..."
+  local ssh_ready=false
+  for _ in $(seq 1 18); do
+    if ssh -i "${ssh_key}" -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=8 "ubuntu@${public_ip}" "echo ssh_ok" >/dev/null 2>&1; then
+      ssh_ready=true
+      break
+    fi
+    sleep 10
+  done
+  if [[ "${ssh_ready}" != "true" ]]; then
+    echo "ERRO: SSH não respondeu em ubuntu@${public_ip} (confira ssh_allowed_cidr; tente 'infra add --update-ip')." >&2
+    exit 1
+  fi
+
+  echo "==> Aguardando cloud-init concluir Docker e firewall na VM..."
+  ssh -i "${ssh_key}" -o BatchMode=yes "ubuntu@${public_ip}" "cloud-init status --wait >/dev/null 2>&1 || true"
+
+  if [[ "${mode}" == "micro_single" ]]; then
+    echo "==> Garantindo swap de 2 GB na VM micro_single..."
+    ssh -i "${ssh_key}" -o BatchMode=yes "ubuntu@${public_ip}" \
+      "if [ ! -f /swapfile ]; then sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null; fi"
+  fi
+
+  local domain_name api_token cred_key backup_key
+  domain_name="ai-trader-${public_ip//./-}.sslip.io"
+  api_token="$(read_conn_var APP_API_TOKEN)"
+  cred_key="$(read_conn_var CREDENTIALS_ENCRYPTION_KEY)"
+  backup_key="$(read_conn_var BACKUP_ENCRYPTION_KEY)"
+
+  [[ -n "${api_token}" ]] || api_token="$(openssl rand -hex 32)"
+  [[ -n "${cred_key}" ]] || cred_key="$(openssl rand -hex 32)"
+  [[ -n "${backup_key}" ]] || backup_key="$(openssl rand -hex 32)"
+
+  umask 077
+  cat > "${CONN_FILE}" <<EOF
+PUBLIC_IP=${public_ip}
+DOMAIN_NAME=${domain_name}
+API_BASE_URL=https://${domain_name}
+APP_API_TOKEN=${api_token}
+CREDENTIALS_ENCRYPTION_KEY=${cred_key}
+BACKUP_ENCRYPTION_KEY=${backup_key}
+OCI_BACKUP_BUCKET=${bucket}
+DEPLOYMENT_MODE=${mode}
+EOF
+  chmod 600 "${CONN_FILE}"
+
+  local api_cpu="0.80" api_mem="768M" caddy_cpu="0.20" caddy_mem="192M"
+  if [[ "${mode}" == "ampere_single" ]]; then
+    api_cpu="1.50"; api_mem="2G"; caddy_cpu="0.50"; caddy_mem="256M"
+  fi
+
+  echo "==> Sincronizando projeto para ubuntu@${public_ip}:/home/ubuntu/ai-trader-bot..."
+  ssh -i "${ssh_key}" -o BatchMode=yes "ubuntu@${public_ip}" "mkdir -p /home/ubuntu/ai-trader-bot"
+  rsync -az --delete \
+    --exclude '.git' \
+    --exclude 'backend/.venv' \
+    --exclude 'android_app' \
+    --exclude 'infra/oci/terraform/.terraform' \
+    --exclude 'infra/oci/terraform/terraform.tfvars' \
+    --exclude 'infra/oci/terraform/terraform.tfstate*' \
+    --exclude '.env' \
+    --exclude '.oci-connection.local' \
+    --exclude 'data/' \
+    -e "ssh -i ${ssh_key} -o BatchMode=yes" \
+    "${ROOT_DIR}/" "ubuntu@${public_ip}:/home/ubuntu/ai-trader-bot/"
+
+  echo "==> Configurando .env remoto e subindo Caddy + FastAPI..."
+  ssh -i "${ssh_key}" -o BatchMode=yes "ubuntu@${public_ip}" "umask 077 && cat > /home/ubuntu/ai-trader-bot/.env" <<EOF
+APP_ENV=production
+APP_API_TOKEN=${api_token}
+CREDENTIALS_ENCRYPTION_KEY=${cred_key}
+DOMAIN_NAME=${domain_name}
+CORS_ALLOWED_ORIGINS=https://${domain_name}
+TRUSTED_HOSTS=${domain_name},localhost,127.0.0.1
+TRUST_PROXY_HEADERS=true
+RATE_LIMIT_ENABLED=true
+DEFAULT_BROKER=paper
+LIVE_TRADING_ENABLED=false
+PAPER_INITIAL_CAPITAL=100000
+TRADE_FEE_RATE=0.001
+SLIPPAGE_RATE=0.0005
+TRADER_DATA_DIR=/data/ai-trader
+OCI_BACKUP_BUCKET=${bucket}
+BACKUP_ENCRYPTION_KEY=${backup_key}
+API_CPU_LIMIT=${api_cpu}
+API_MEM_LIMIT=${api_mem}
+CADDY_CPU_LIMIT=${caddy_cpu}
+CADDY_MEM_LIMIT=${caddy_mem}
+EOF
+
+  ssh -i "${ssh_key}" -o BatchMode=yes "ubuntu@${public_ip}" \
+    "cd /home/ubuntu/ai-trader-bot && docker compose --env-file .env -f infra/compose/docker-compose.oci.yml up -d --build"
+
+  echo "==> Aguardando certificado TLS e API responder em https://${domain_name}..."
+  local api_up=false
+  for _ in $(seq 1 18); do
+    if curl -fsS --max-time 5 "https://${domain_name}/health/ready" >/dev/null 2>&1; then
+      api_up=true
+      break
+    fi
+    sleep 5
+  done
+  if [[ "${api_up}" != "true" ]]; then
+    echo "ERRO: API HTTPS não respondeu a tempo em https://${domain_name}/health/ready" >&2
+    exit 1
+  fi
+
+  "${ROOT_DIR}/infra/oci/smoke-test.sh" "https://${domain_name}" "${api_token}"
+
+  echo ""
+  echo "Deploy concluído com sucesso!"
+  echo "  HTTPS / WSS: https://${domain_name}"
+  echo "  Credenciais: ${CONN_FILE} (chmod 600, fora do Git)"
+}
+
+cmd_del() {
+  local auto_yes=false
+  local purge_backups=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -y|--yes) auto_yes=true ;;
+      --purge-backups) purge_backups=true ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "Opção desconhecida para 'infra del': $1" >&2; usage; exit 1 ;;
+    esac
+    shift
+  done
+
+  require_cmd terraform oci
+  if [[ ! -f "${TF_DIR}/terraform.tfstate" ]]; then
+    echo "Nenhum arquivo terraform.tfstate encontrado; nada para destruir."
+    exit 0
+  fi
+
+  local state_count
+  state_count="$(terraform -chdir="${TF_DIR}" state list 2>/dev/null | wc -l | tr -d ' ')"
+  if [[ "${state_count}" == "0" ]]; then
+    echo "Nenhuma infraestrutura ativa no state do Terraform."
+    exit 0
+  fi
+
+  validate_oci_session
+
+  local public_ip bucket ns
+  public_ip="$(tf_output_raw app_public_ip)"
+  bucket="$(tf_output_raw backup_bucket_name)"
+  ns="$(tf_output_raw object_storage_namespace)"
+
+  echo "Recursos ativos no Terraform (${state_count} itens):"
+  echo "  IP Público: ${public_ip:-N/A}"
+  echo "  Bucket:     ${bucket:-N/A}"
+
+  if [[ "${auto_yes}" != "true" ]]; then
+    local answer=""
+    read -r -p "Tem certeza que deseja DESTRUIR toda essa infraestrutura OCI? [s/N]: " answer
+    case "${answer}" in
+      s|S|y|Y|sim|SIM|yes|YES) ;;
+      *) echo "Operação cancelada."; exit 0 ;;
+    esac
+  fi
+
+  if [[ "${purge_backups}" == "true" && -n "${bucket}" && -n "${ns}" ]]; then
+    local profile auth_type
+    profile="$(read_tfvar config_file_profile compara-food)"
+    auth_type="$(read_tfvar auth_type SecurityToken)"
+    echo "==> Removendo objetos e versões do bucket '${bucket}'..."
+    oci os object bulk-delete-versions \
+      --profile "${profile}" \
+      --auth "${auth_type}" \
+      --namespace-name "${ns}" \
+      --bucket-name "${bucket}" \
+      --force >/dev/null 2>&1 || true
+  fi
+
+  echo "==> Executando terraform destroy..."
+  if ! terraform -chdir="${TF_DIR}" destroy -auto-approve; then
+    echo "DICA: se o erro foi bucket não vazio, rode novamente com: infra del --purge-backups" >&2
+    exit 1
+  fi
+
+  echo "Infraestrutura OCI destruída com sucesso."
+}
+
+cmd_status() {
+  require_cmd terraform oci curl
+  local profile auth_type
+  profile="$(read_tfvar config_file_profile compara-food)"
+  auth_type="$(read_tfvar auth_type SecurityToken)"
+
+  echo "=== Sessão OCI (${profile} / ${auth_type}) ==="
+  if [[ "${auth_type}" == "SecurityToken" ]]; then
+    local session_out
+    if session_out="$(oci session validate --profile "${profile}" --config-file "${HOME}/.oci/config" </dev/null 2>&1)"; then
+      echo "  ${session_out}"
+    else
+      echo "  Sessão expirada. Renove com: oci session authenticate --region $(read_tfvar region us-ashburn-1) --profile-name ${profile}"
+    fi
+  fi
+
+  echo ""
+  echo "=== Estado Terraform ==="
+  if [[ -f "${TF_DIR}/terraform.tfstate" ]] && [[ "$(terraform -chdir="${TF_DIR}" state list 2>/dev/null | wc -l | tr -d ' ')" != "0" ]]; then
+    echo "  IP Público:      $(tf_output_raw app_public_ip)"
+    echo "  Modo AlwaysFree: $(tf_output_raw deployment_mode)"
+    echo "  Availability AD: $(tf_output_raw availability_domain)"
+    echo "  Bucket Backups:  $(tf_output_raw backup_bucket_name)"
+  else
+    echo "  Sem recursos ativos no state do Terraform."
+  fi
+
+  local api_url
+  api_url="$(read_conn_var API_BASE_URL)"
+  if [[ -n "${api_url}" ]]; then
+    echo ""
+    echo "=== Healthcheck (${api_url}/health/ready) ==="
+    curl -fsS --max-time 6 "${api_url}/health/ready" 2>&1 || echo "  Inacessível ou offline."
+    echo ""
+  fi
+}
+
+SUBCMD="${1:-help}"
+shift || true
+
+case "${SUBCMD}" in
+  add) cmd_add "$@" ;;
+  del|destroy|rm) cmd_del "$@" ;;
+  status) cmd_status "$@" ;;
+  help|-h|--help) usage ;;
+  *) echo "Subcomando inválido: ${SUBCMD}" >&2; usage; exit 1 ;;
+esac
